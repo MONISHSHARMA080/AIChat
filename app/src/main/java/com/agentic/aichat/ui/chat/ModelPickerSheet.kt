@@ -116,7 +116,7 @@ fun ModelPickerSheet(
 					onOpenEffort = { screen = PickerScreen.Effort },
 				)
 				PickerScreen.Effort -> EffortScreen(
-					levels = selectedModel.reasoning.levels,
+					levels = selectedModel.reasoning,
 					selectedLevel = selectedLevel,
 					onLevelSelected = onLevelSelected,
 					onBack = { screen = PickerScreen.Models },
@@ -253,7 +253,7 @@ private fun ModelsScreen(
 				}
 			}
 		}
-		if (!isSearching && selectedModel.reasoning.levels.isNotEmpty()) {
+		if (!isSearching && selectedModel.reasoning.isNotEmpty()) {
 			Spacer(modifier = Modifier.height(8.dp))
 			SectionLabel(text = "Reasoning")
 			EffortRow(

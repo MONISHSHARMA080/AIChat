@@ -2,9 +2,14 @@ package com.agentic.aichat.data.chat
 
 import android.content.Context
 import android.net.Uri
-import android.util.Base64
 import androidx.core.net.toUri
 import androidx.room3.withWriteTransaction
+import com.agentic.aichat.BuildConfig
+import com.agentic.aichat.data.ai.BackendApi
+import com.agentic.aichat.data.ai.DownloadFileRequest
+import com.agentic.aichat.data.ai.UploadedFileDto
+import com.agentic.aichat.data.ai.backendCall
+import com.agentic.aichat.data.ai.parseBackendError
 import com.agentic.aichat.data.chat.db.ChatDao
 import com.agentic.aichat.data.chat.db.ChatDatabase
 import com.agentic.aichat.data.chat.db.MessageDao
@@ -14,31 +19,67 @@ import com.agentic.aichat.data.chat.db.entity.MessageEntity
 import com.agentic.aichat.data.chat.db.entity.MessageRole
 import com.agentic.aichat.data.chat.db.entity.MessageStatus
 import com.agentic.aichat.util.log
-import com.google.android.gms.tasks.Tasks
-import com.google.firebase.functions.FirebaseFunctions
-import com.google.firebase.functions.FirebaseFunctionsException
-import com.google.firebase.functions.StreamResponse
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.ExecutionException
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.reactive.asFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+
+@Serializable
+private data class ChatStateDto(
+	val id: String,
+	val title: String,
+	val modelId: String,
+	val createdAt: Long,
+	val updatedAt: Long,
+	val lastMessageText: String? = null,
+	val lastMessageAt: Long? = null,
+)
 
 @Singleton
 class ChatRepositoryImpl @Inject constructor(
-		@ApplicationContext private val context: Context,
-		private val functions: FirebaseFunctions,
-		private val database: ChatDatabase,
-		private val chatDao: ChatDao,
-		private val messageDao: MessageDao,
+	@ApplicationContext private val context: Context,
+	private val api: BackendApi,
+	private val okHttpClient: OkHttpClient,
+	private val json: Json,
+	private val database: ChatDatabase,
+	private val chatDao: ChatDao,
+	private val messageDao: MessageDao,
 ) : ChatRepository {
 	private val filesDir: File by lazy { File(context.filesDir, FILES_DIR_NAME).apply { mkdirs() } }
 
@@ -52,230 +93,365 @@ class ChatRepositoryImpl @Inject constructor(
 	override suspend fun updateChatModel(chatId: String, modelId: String) =
 		chatDao.updateModel(chatId, modelId)
 
-	override suspend fun resolveAttachment(attachment: ChatAttachment): Uri = withContext(Dispatchers.IO) {
-		val remoteId = attachment.remoteId
-		if (remoteId == null) {
-			if (attachment.uri.isEmpty()) throw ChatException(ChatError.AttachmentUnreadable(attachment.name))
-			return@withContext attachment.uri.toUri()
+	override suspend fun resolveAttachment(attachment: ChatAttachment): Outcome<Uri, ChatError> =
+		withContext(Dispatchers.IO) {
+			val remoteId = attachment.remoteId
+			if (remoteId == null) {
+				if (attachment.uri.isEmpty()) {
+					return@withContext Outcome.Err(ChatError.AttachmentUnreadable(attachment.name))
+				}
+				return@withContext Outcome.Ok(attachment.uri.toUri())
+			}
+			val validId = remoteId.length in 1..MAX_ID_LENGTH &&
+				remoteId.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+			if (!validId) return@withContext Outcome.Err(ChatError.AttachmentUnreadable(attachment.name))
+
+			val file = File(filesDir, remoteId)
+			if (file.exists()) return@withContext Outcome.Ok(file.toUri())
+
+			val body = when (
+				val result = json.backendCall(notFoundError = ChatError.AttachmentUnreadable(attachment.name)) {
+					api.downloadFile(DownloadFileRequest(remoteId))
+				}
+			) {
+				is Outcome.Err -> return@withContext result
+				is Outcome.Ok -> result.value
+			}
+			val temp = File(filesDir, "${file.name}.tmp")
+			try {
+				body.use { responseBody ->
+					responseBody.byteStream().use { input ->
+						temp.outputStream().use { output -> input.copyTo(output) }
+					}
+				}
+				if (!temp.renameTo(file)) {
+					if (file.exists()) file.delete()
+					if (!temp.renameTo(file)) {
+						temp.delete()
+						return@withContext Outcome.Err(ChatError.ServiceUnavailable)
+					}
+				}
+			} catch (error: IOException) {
+				log("downloadFile write failed: $error")
+				temp.delete()
+				file.delete()
+				return@withContext Outcome.Err(ChatError.ServiceUnavailable)
+			}
+			Outcome.Ok(file.toUri())
 		}
-		val file = chatFile(remoteId) ?: throw ChatException(ChatError.AttachmentUnreadable(attachment.name))
-		if (!file.exists()) downloadFile(remoteId, file, attachment.name)
-		file.toUri()
-	}
 
 	override fun sendMessage(
-			chatId: String?,
-			text: String,
-			modelId: String,
-			reasoning: String?,
-			attachments: List<ChatAttachment>,
-	): Flow<SendMessageEvent> = flow {
-		val encodedAttachments = attachments.map { attachment ->
+		chatId: String?,
+		text: String,
+		modelId: String,
+		reasoning: String?,
+		attachments: List<ChatAttachment>,
+	): Flow<SendMessageEvent> = channelFlow {
+		val uploadedFiles = mutableListOf<UploadedFileDto>()
+		for (attachment in attachments) {
 			val bytes = try {
 				context.contentResolver.openInputStream(attachment.uri.toUri())?.use { it.readBytes() }
-			} catch (error: IOException) {
+			} catch (_: IOException) {
 				null
 			} catch (_: SecurityException) {
 				null
 			}
-			if (bytes == null) throw ChatException(ChatError.AttachmentUnreadable(attachment.name))
-			mapOf(
-				"name" to attachment.name,
-				"mimeType" to attachment.mimeType,
-				"data" to Base64.encodeToString(bytes, Base64.NO_WRAP),
+			if (bytes == null) {
+				send(SendMessageEvent.Failed(ChatError.AttachmentUnreadable(attachment.name)))
+				return@channelFlow
+			}
+			val part = MultipartBody.Part.createFormData(
+				name = "file",
+				filename = attachment.name,
+				body = bytes.toRequestBody(attachment.mimeType.toMediaTypeOrNull()),
 			)
-		}
-		val requestData = buildMap<String, Any?> {
-			put("model", modelId)
-			put("chatId", chatId)
-			put("message", mapOf("content" to text, "attachments" to encodedAttachments))
-			if (!reasoning.isNullOrBlank()) put("reasoning", reasoning)
+			when (val uploadResult = json.backendCall { api.uploadFile(part) }) {
+				is Outcome.Err -> {
+					send(SendMessageEvent.Failed(uploadResult.error))
+					return@channelFlow
+				}
+				is Outcome.Ok -> uploadedFiles += uploadResult.value
+			}
 		}
 
+		val requestId = UUID.randomUUID().toString()
+		val userMessageId = UUID.randomUUID().toString()
+		val userCreatedAt = System.currentTimeMillis()
+		val requestPayload = buildChatRequestPayload(
+			requestId = requestId,
+			userMessageId = userMessageId,
+			text = text,
+			modelId = modelId,
+			reasoning = reasoning,
+			uploadedFiles = uploadedFiles,
+		)
+
 		val replyBuilder = StringBuilder()
-		val streamedFiles = mutableListOf<ChatAttachment>()
-		var savedTurn: Map<*, *>? = null
-		var committed = false
-		try {
-			functions.getHttpsCallable("chat")
-				.stream(requestData)
-				.asFlow()
-				.catch { cause ->
-					if (cause !is FirebaseFunctionsException) throw cause
-					log("chat callable failed: code=${cause.code} message=${cause.message}")
-					throw ChatException(
-						when {
-							cause.message == "Error retrieving context" -> ChatError.Unauthorized
-							cause.code == FirebaseFunctionsException.Code.UNAUTHENTICATED -> ChatError.Unauthorized
-							cause.code == FirebaseFunctionsException.Code.RESOURCE_EXHAUSTED -> ChatError.OutOfCredits
-							cause.code == FirebaseFunctionsException.Code.INVALID_ARGUMENT -> ChatError.Rejected(cause.message)
-							else -> ChatError.ServiceUnavailable
-						},
-					)
+		val replyFiles = mutableListOf<ChatAttachment>()
+		var assistantMessageId: String? = null
+		var streamDone = false
+		val streamDoneSignal = CompletableDeferred<Unit>()
+		val turnResult = CompletableDeferred<Outcome<ChatStateDto, ChatError>>()
+
+		val wsUrl = BuildConfig.BACKEND_BASE_URL.toHttpUrl()
+			.newBuilder()
+			.addPathSegments("agents/chat-agent")
+			.build()
+		val wsRequest = Request.Builder()
+			.url(wsUrl)
+			.apply { if (chatId != null) header("X-Chat-Id", chatId) }
+			.build()
+
+		val webSocket = okHttpClient.newWebSocket(
+			wsRequest,
+			object : WebSocketListener() {
+				override fun onOpen(webSocket: WebSocket, response: Response) {
+					webSocket.send(requestPayload)
 				}
-				.collect { response ->
-					when (response) {
-						is StreamResponse.Message -> {
-							val data = response.message.data as? Map<*, *> ?: return@collect
-							when (data["type"]) {
-								"text" -> {
-									val chunk = data["text"] as? String
-									if (!chunk.isNullOrEmpty()) {
-										replyBuilder.append(chunk)
-										emit(SendMessageEvent.ReplyChunk(chunk))
+
+				override fun onMessage(webSocket: WebSocket, rawMessage: String) {
+					if (turnResult.isCompleted) return
+					val frame = runCatching { json.parseToJsonElement(rawMessage).jsonObject }.getOrNull() ?: return
+					when (frame["type"]?.jsonPrimitive?.contentOrNull) {
+						"cf_agent_use_chat_response" -> {
+							if (frame["id"]?.jsonPrimitive?.contentOrNull != requestId) return
+							val body = frame["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
+							if (frame["error"]?.jsonPrimitive?.booleanOrNull == true) {
+								turnResult.complete(Outcome.Err(streamErrorToChatError(body)))
+								return
+							}
+							if (body.isNotBlank()) {
+								val chunk = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+								when (chunk?.get("type")?.jsonPrimitive?.contentOrNull) {
+									"start" -> assistantMessageId = chunk["messageId"]?.jsonPrimitive?.contentOrNull
+									"text-delta" -> {
+										val delta = chunk["delta"]?.jsonPrimitive?.contentOrNull
+										if (!delta.isNullOrEmpty()) {
+											replyBuilder.append(delta)
+											trySend(SendMessageEvent.ReplyChunk(delta))
+										}
 									}
-								}
-								"file" -> {
-									val attachment = writeStreamedFile(data)
-									if (attachment != null) {
-										streamedFiles += attachment
-										emit(SendMessageEvent.ReplyFile(attachment))
+									"tool-output-available" -> {
+										val output = chunk["output"] as? JsonObject
+										if (output?.get("created")?.jsonPrimitive?.booleanOrNull == true) {
+											val id = output["id"]?.jsonPrimitive?.contentOrNull
+											val name = output["name"]?.jsonPrimitive?.contentOrNull
+											val mimeType = output["mimeType"]?.jsonPrimitive?.contentOrNull
+											if (id != null && name != null && mimeType != null && replyFiles.none { it.remoteId == id }) {
+												val attachment = ChatAttachment(
+													name = name,
+													mimeType = mimeType,
+													remoteId = id,
+													size = output["size"]?.jsonPrimitive?.longOrNull,
+												)
+												replyFiles += attachment
+												trySend(SendMessageEvent.ReplyFile(attachment))
+											}
+										}
+									}
+									"file" -> {
+										val url = chunk["url"]?.jsonPrimitive?.contentOrNull
+										val id = url?.takeIf { it.startsWith(FILE_URL_PREFIX) }
+											?.removePrefix(FILE_URL_PREFIX)
+											?.takeIf { it.isNotBlank() }
+										val mimeType = chunk["mediaType"]?.jsonPrimitive?.contentOrNull
+										if (id != null && mimeType != null && replyFiles.none { it.remoteId == id }) {
+											val attachment = ChatAttachment(
+												name = chunk["filename"]?.jsonPrimitive?.contentOrNull ?: id,
+												mimeType = mimeType,
+												remoteId = id,
+											)
+											replyFiles += attachment
+											trySend(SendMessageEvent.ReplyFile(attachment))
+										}
+									}
+									"error" -> {
+										val errorText = chunk["errorText"]?.jsonPrimitive?.contentOrNull
+										turnResult.complete(Outcome.Err(streamErrorToChatError(errorText)))
+										return
 									}
 								}
 							}
+							if (frame["done"]?.jsonPrimitive?.booleanOrNull == true) {
+								val outcome = frame["outcome"]?.jsonPrimitive?.contentOrNull
+								if (outcome == "aborted" || outcome == "error") {
+									turnResult.complete(Outcome.Err(ChatError.ServiceUnavailable))
+								} else {
+									streamDone = true
+									streamDoneSignal.complete(Unit)
+								}
+							}
 						}
-						is StreamResponse.Result ->
-							savedTurn = (response.result.data as? Map<*, *>)?.get("savedTurn") as? Map<*, *>
+						"cf_agent_state" -> {
+							if (!streamDone) return
+							val stateElement = frame["state"] ?: return
+							if (stateElement is JsonNull) return
+							val chatState = runCatching {
+								json.decodeFromJsonElement<ChatStateDto>(stateElement)
+							}.getOrNull()
+							if (chatState != null) {
+								turnResult.complete(Outcome.Ok(chatState))
+							}
+						}
 					}
 				}
 
-			val turn = savedTurn ?: throw ChatException(ChatError.NotSaved)
-			val chat = turn["chat"] as Map<*, *>
-			val userMessage = turn["userMessage"] as Map<*, *>
-			val assistantMessage = turn["assistantMessage"] as Map<*, *>
-			val savedChatId = chat["id"] as String
-			val userMessageId = userMessage["id"] as String
-			val userCreatedAt = (userMessage["createdAt"] as Number).toLong()
-			val assistantCreatedAt = (assistantMessage["createdAt"] as Number).toLong()
-			val reply = replyBuilder.toString()
-			val replyFiles = (assistantMessage["files"] as? List<*>).orEmpty()
-				.mapNotNull { (it as? Map<*, *>)?.toAttachment() }
-			val preview = reply.take(PREVIEW_LENGTH).ifEmpty { if (replyFiles.isNotEmpty()) FILE_PREVIEW else "" }
+				override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+					log("chat websocket failed: ${t.message} status=${response?.code}")
+					val error = if (response != null) {
+						val errorBody = runCatching { response.body?.use { it.string() } }.getOrNull()
+						parseBackendError(response.code, errorBody, json)
+					} else {
+						ChatError.ServiceUnavailable
+					}
+					turnResult.complete(Outcome.Err(error))
+				}
 
-			database.withWriteTransaction {
-				if (chatDao.getById(savedChatId) == null) {
-					chatDao.insert(
-						ChatEntity(
-							id = savedChatId,
-							title = chat["title"] as String,
-							modelId = modelId,
+				override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+					webSocket.close(1000, null)
+				}
+
+				override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+					if (!turnResult.isCompleted) {
+						turnResult.complete(
+							Outcome.Err(if (streamDone) ChatError.NotSaved else ChatError.ServiceUnavailable),
+						)
+					}
+				}
+			},
+		)
+
+		val timeoutJob = launch {
+			streamDoneSignal.await()
+			delay(SAVE_STATE_TIMEOUT_MS)
+			turnResult.complete(Outcome.Err(ChatError.NotSaved))
+		}
+		val outcome = try {
+			turnResult.await()
+		} finally {
+			timeoutJob.cancel()
+			if (!turnResult.isCompleted) {
+				webSocket.send(
+					buildJsonObject {
+						put("type", "cf_agent_chat_request_cancel")
+						put("id", requestId)
+					}.toString(),
+				)
+			}
+			webSocket.close(1000, null)
+		}
+
+		when (outcome) {
+			is Outcome.Err -> send(SendMessageEvent.Failed(outcome.error))
+			is Outcome.Ok -> {
+				val savedChat = outcome.value
+				val reply = replyBuilder.toString()
+				val assistantCreatedAt = maxOf(savedChat.lastMessageAt ?: savedChat.updatedAt, userCreatedAt + 1)
+				val preview = savedChat.lastMessageText
+					?: reply.take(PREVIEW_LENGTH).ifEmpty { if (replyFiles.isNotEmpty()) FILE_PREVIEW else "" }
+
+				database.withWriteTransaction {
+					if (chatDao.getById(savedChat.id) == null) {
+						chatDao.insert(
+							ChatEntity(
+								id = savedChat.id,
+								title = savedChat.title,
+								modelId = savedChat.modelId,
+								createdAt = savedChat.createdAt,
+								updatedAt = savedChat.updatedAt,
+								lastMessageText = preview,
+								lastMessageAt = assistantCreatedAt,
+							),
+						)
+					} else {
+						chatDao.updateLastMessage(savedChat.id, preview, assistantCreatedAt)
+					}
+					messageDao.insert(
+						MessageEntity(
+							id = userMessageId,
+							chatId = savedChat.id,
+							role = MessageRole.USER,
+							content = text,
 							createdAt = userCreatedAt,
-							updatedAt = assistantCreatedAt,
-							lastMessageText = preview,
-							lastMessageAt = assistantCreatedAt,
+							status = MessageStatus.DONE,
+							attachments = attachments,
 						),
 					)
-				} else {
-					chatDao.updateLastMessage(savedChatId, preview, assistantCreatedAt)
+					messageDao.insert(
+						MessageEntity(
+							id = assistantMessageId ?: UUID.randomUUID().toString(),
+							chatId = savedChat.id,
+							role = MessageRole.ASSISTANT,
+							content = reply,
+							createdAt = assistantCreatedAt,
+							status = MessageStatus.DONE,
+							attachments = replyFiles,
+						),
+					)
 				}
-				messageDao.insert(
-					MessageEntity(
-						id = userMessageId,
-						chatId = savedChatId,
-						role = MessageRole.USER,
-						content = text,
-						createdAt = userCreatedAt,
-						status = MessageStatus.DONE,
-						attachments = attachments,
-					),
-				)
-				messageDao.insert(
-					MessageEntity(
-						id = assistantMessage["id"] as String,
-						chatId = savedChatId,
-						role = MessageRole.ASSISTANT,
-						content = reply,
-						createdAt = assistantCreatedAt,
-						status = MessageStatus.DONE,
-						attachments = replyFiles,
-					),
-				)
-			}
-			committed = true
-			emit(SendMessageEvent.Saved(chatId = savedChatId, userMessageId = userMessageId))
-		} finally {
-			if (!committed) streamedFiles.forEach { attachment ->
-				attachment.remoteId?.let(::chatFile)?.delete()
+				send(SendMessageEvent.Saved(chatId = savedChat.id, userMessageId = userMessageId))
 			}
 		}
-	}.flowOn(Dispatchers.IO)
+	}.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
-	private fun chatFile(id: String): File? = if (isValidFileId(id)) File(filesDir, id) else null
-
-	private fun writeFile(target: File, encoded: String) {
-		val temp = File(filesDir, "${target.name}.tmp")
-		temp.writeBytes(Base64.decode(encoded, Base64.DEFAULT))
-		if (!temp.renameTo(target)) {
-			if (target.exists()) target.delete()
-			if (!temp.renameTo(target)) {
-				temp.delete()
-				throw IOException("could not store ${target.name}")
+	private fun buildChatRequestPayload(
+		requestId: String,
+		userMessageId: String,
+		text: String,
+		modelId: String,
+		reasoning: String?,
+		uploadedFiles: List<UploadedFileDto>,
+	): String {
+		val initBody = buildJsonObject {
+			putJsonArray("messages") {
+				addJsonObject {
+					put("id", userMessageId)
+					put("role", "user")
+					putJsonArray("parts") {
+						if (text.isNotEmpty()) {
+							addJsonObject {
+								put("type", "text")
+								put("text", text)
+							}
+						}
+						for (file in uploadedFiles) {
+							addJsonObject {
+								put("type", "file")
+								put("mediaType", file.mimeType)
+								put("filename", file.name)
+								put("url", file.url)
+							}
+						}
+					}
+				}
 			}
-		}
+			put("trigger", "submit-message")
+			put("model", modelId)
+			if (!reasoning.isNullOrBlank()) put("reasoning", reasoning)
+		}.toString()
+
+		return buildJsonObject {
+			put("type", "cf_agent_use_chat_request")
+			put("id", requestId)
+			putJsonObject("init") {
+				put("method", "POST")
+				put("body", initBody)
+			}
+		}.toString()
 	}
 
-	private fun writeStreamedFile(data: Map<*, *>): ChatAttachment? {
-		val id = data["id"] as? String ?: return null
-		val encoded = data["data"] as? String ?: return null
-		val file = chatFile(id) ?: return null
-		return try {
-			writeFile(file, encoded)
-			data.toAttachment()
-		} catch (error: Exception) {
-			log("streamed file write failed: $error")
-			file.delete()
-			null
-		}
-	}
-
-	private fun downloadFile(remoteId: String, target: File, displayName: String) {
-		val data = try {
-			val result = Tasks.await(functions.getHttpsCallable("getFile").call(mapOf("fileId" to remoteId)))
-			result.data as? Map<*, *>
-		} catch (error: ExecutionException) {
-			val functionsError = (error.cause as? FirebaseFunctionsException) ?: error
-			log("getFile failed: ${functionsError.message}")
-			throw ChatException(
-				when ((functionsError as? FirebaseFunctionsException)?.code) {
-					FirebaseFunctionsException.Code.UNAUTHENTICATED -> ChatError.Unauthorized
-					FirebaseFunctionsException.Code.NOT_FOUND -> ChatError.AttachmentUnreadable(displayName)
-					else -> ChatError.ServiceUnavailable
-				},
-			)
-		}
-		val encoded = data?.get("data") as? String ?: throw ChatException(ChatError.ServiceUnavailable)
-		try {
-			writeFile(target, encoded)
-		} catch (error: Exception) {
-			log("getFile write failed: $error")
-			target.delete()
-			throw ChatException(ChatError.ServiceUnavailable)
-		}
-	}
-
-	private fun Map<*, *>.toAttachment(): ChatAttachment? {
-		val id = this["id"] as? String ?: return null
-		val name = this["name"] as? String ?: return null
-		val mimeType = this["mimeType"] as? String ?: return null
-		val local = chatFile(id)?.takeIf { it.exists() }
-		return ChatAttachment(
-			uri = local?.toUri()?.toString().orEmpty(),
-			name = name,
-			mimeType = mimeType,
-			remoteId = id,
-			size = (this["size"] as? Number)?.toLong(),
-		)
-	}
-
-	private fun isValidFileId(id: String): Boolean {
-		if (id.length !in 1..MAX_ID_LENGTH) return false
-		return id.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+	private fun streamErrorToChatError(message: String?): ChatError = when {
+		message.equals("insufficient credits", ignoreCase = true) -> ChatError.OutOfCredits
+		!message.isNullOrBlank() -> ChatError.Rejected(message)
+		else -> ChatError.ServiceUnavailable
 	}
 
 	private companion object {
 		const val FILES_DIR_NAME = "chat_files"
+		const val FILE_URL_PREFIX = "/files/"
 		const val PREVIEW_LENGTH = 200
 		const val FILE_PREVIEW = "[file]"
 		const val MAX_ID_LENGTH = 64
+		const val SAVE_STATE_TIMEOUT_MS = 10_000L
 	}
 }

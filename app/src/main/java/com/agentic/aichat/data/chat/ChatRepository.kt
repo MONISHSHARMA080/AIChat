@@ -15,7 +15,7 @@ interface ChatRepository {
 
 	suspend fun updateChatModel(chatId: String, modelId: String)
 
-	suspend fun resolveAttachment(attachment: ChatAttachment): Uri
+	suspend fun resolveAttachment(attachment: ChatAttachment): Outcome<Uri, ChatError>
 
 	fun sendMessage(
 			chatId: String?,
@@ -30,4 +30,5 @@ sealed interface SendMessageEvent {
 	data class ReplyChunk(val text: String) : SendMessageEvent
 	data class ReplyFile(val attachment: ChatAttachment) : SendMessageEvent
 	data class Saved(val chatId: String, val userMessageId: String) : SendMessageEvent
+	data class Failed(val error: ChatError) : SendMessageEvent
 }

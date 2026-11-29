@@ -6,9 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.agentic.aichat.data.auth.AuthRepository
 import com.agentic.aichat.data.auth.GoogleSignInResult
 import com.agentic.aichat.data.auth.UserSyncRepository
+import com.agentic.aichat.data.chat.Outcome
 import com.agentic.aichat.util.log
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,12 +43,9 @@ class SignInViewModel @Inject constructor(
 				is GoogleSignInResult.Failed ->
 					_uiState.value = SignInUiState.Error(result.cause.message ?: "Google sign-in failed")
 				is GoogleSignInResult.Success -> {
-					try {
-						userSyncRepository.syncUser()
-					} catch (error: CancellationException) {
-						throw error
-					} catch (error: Exception) {
-						log("syncUser callable failed: ${error.message}")
+					val syncResult = userSyncRepository.syncUser()
+					if (syncResult is Outcome.Err) {
+						log("syncUser failed: ${syncResult.error}")
 					}
 					_uiState.value = SignInUiState.Success
 				}

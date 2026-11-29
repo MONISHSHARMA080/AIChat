@@ -20,6 +20,13 @@ fun buildConfigValue(localKey: String, envKey: String): String =
 val googleWebClientId: String = buildConfigValue("google.web.client.id", "GOOGLE_WEB_CLIENT_ID")
 val revenueCatPublicSdkKeyDebug: String = buildConfigValue("revenuecat.public.sdk.key", "REVENUECAT_PUBLIC_SDK_KEY")
 val revenueCatPublicSdkKeyRelease: String = System.getenv("REVENUECAT_PUBLIC_SDK_KEY") ?: ""
+fun normalizeBaseUrl(url: String): String = if (url.endsWith("/")) url else "$url/"
+val backendBaseUrlDebug: String = normalizeBaseUrl(
+	buildConfigValue("backend.base.url", "BACKEND_BASE_URL").ifBlank { "http://10.0.2.2:5173/" }
+)
+val backendBaseUrlRelease: String = normalizeBaseUrl(
+	(System.getenv("BACKEND_BASE_URL") ?: "").ifBlank { "https://aichat-worker.workers.dev/" }
+)
 
 android {
 	namespace = "com.agentic.aichat"
@@ -41,59 +48,11 @@ android {
 
 	buildTypes {
 		debug {
-			buildConfigField(
-				"String",
-				"FUNCTIONS_BASE_URL",
-				"\"http://10.0.2.2:5001/aichat-8d4f3/us-central1/\"",
-			)
-			buildConfigField(
-				"String",
-				"FIREBASE_AUTH_EMULATOR_HOST",
-				"\"10.0.2.2\"",
-			)
-			buildConfigField(
-				"int",
-				"FIREBASE_AUTH_EMULATOR_PORT",
-				"9099",
-			)
-			buildConfigField(
-				"String",
-				"FUNCTIONS_EMULATOR_HOST",
-				"\"10.0.2.2\"",
-			)
-			buildConfigField(
-				"int",
-				"FUNCTIONS_EMULATOR_PORT",
-				"5001",
-			)
+			buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrlDebug\"")
 			buildConfigField("String", "REVENUECAT_PUBLIC_SDK_KEY", "\"$revenueCatPublicSdkKeyDebug\"")
 		}
 		release {
-			buildConfigField(
-				"String",
-				"FUNCTIONS_BASE_URL",
-				"\"https://us-central1-aichat-8d4f3.cloudfunctions.net/\"",
-			)
-			buildConfigField(
-				"String",
-				"FIREBASE_AUTH_EMULATOR_HOST",
-				"\"\"",
-			)
-			buildConfigField(
-				"int",
-				"FIREBASE_AUTH_EMULATOR_PORT",
-				"9099",
-			)
-			buildConfigField(
-				"String",
-				"FUNCTIONS_EMULATOR_HOST",
-				"\"\"",
-			)
-			buildConfigField(
-				"int",
-				"FUNCTIONS_EMULATOR_PORT",
-				"5001",
-			)
+			buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrlRelease\"")
 			buildConfigField("String", "REVENUECAT_PUBLIC_SDK_KEY", "\"$revenueCatPublicSdkKeyRelease\"")
 			optimization {
 				enable = false
@@ -137,7 +96,6 @@ dependencies {
 	ksp(libs.androidx.room3.compiler)
 	implementation(platform(libs.firebase.bom))
 	implementation(libs.firebase.auth)
-	implementation(libs.firebase.functions)
 	implementation(libs.androidx.credentials)
 	implementation(libs.androidx.credentials.play.services)
 	implementation(libs.googleid)
@@ -150,7 +108,6 @@ dependencies {
 	implementation(libs.coil3.svg)
 	implementation(libs.kotlinx.serialization.json)
 	implementation(libs.kotlinx.coroutines.android)
-	implementation(libs.kotlinx.coroutines.reactive)
 	implementation(libs.markdown.renderer)
 	implementation(libs.markdown.renderer.m3)
 	implementation(libs.markdown.renderer.coil3)

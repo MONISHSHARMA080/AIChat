@@ -4,8 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.agentic.aichat.data.ai.ModelsRepository
 import com.agentic.aichat.data.chat.ChatError
-import com.agentic.aichat.data.chat.ChatException
 import com.agentic.aichat.data.chat.ChatRepository
+import com.agentic.aichat.data.chat.Outcome
 import com.agentic.aichat.data.chat.SendMessageEvent
 import com.agentic.aichat.data.chat.db.entity.ChatAttachment
 import com.agentic.aichat.util.log
@@ -102,52 +102,49 @@ class ChatViewModel @Inject constructor(
 		}
 		_uiState.update { it.copy(pendingTurn = PendingTurn(request), errorMessage = null) }
 		sendJob = viewModelScope.launch {
-			try {
-				chatRepository.sendMessage(
-					chatId = activeChatId.value,
-					text = request.text,
-					modelId = request.modelId,
-					reasoning = request.reasoning?.ifBlank { null },
-					attachments = request.attachments,
-				).collect { event ->
-					when (event) {
-						is SendMessageEvent.ReplyChunk -> _uiState.update { state ->
-							state.copy(pendingTurn = state.pendingTurn?.let { it.copy(replyText = it.replyText + event.text) })
-						}
-						is SendMessageEvent.ReplyFile -> {
-							_uiState.update { state ->
-								state.copy(pendingTurn = state.pendingTurn?.let { it.copy(replyFiles = it.replyFiles + event.attachment) })
-							}
-							resolveFile(event.attachment)
-						}
-						is SendMessageEvent.Saved -> {
-							_uiState.update { state ->
-								state.copy(
-									newChatModelId = null,
-									pendingTurn = state.pendingTurn?.copy(savedUserMessageId = event.userMessageId),
-								).withoutPersistedPendingTurn()
-							}
-							activeChatId.value = event.chatId
-						}
+			chatRepository.sendMessage(
+				chatId = activeChatId.value,
+				text = request.text,
+				modelId = request.modelId,
+				reasoning = request.reasoning?.ifBlank { null },
+				attachments = request.attachments,
+			).collect { event ->
+				when (event) {
+					is SendMessageEvent.ReplyChunk -> _uiState.update { state ->
+						state.copy(pendingTurn = state.pendingTurn?.let { it.copy(replyText = it.replyText + event.text) })
 					}
-				}
-			} catch (error: Exception) {
-				if (error is CancellationException) throw error
-				log("send failed: $error")
-				_uiState.update { state ->
-					val failedState = state.copy(pendingTurn = state.pendingTurn?.copy(isFailed = true))
-					when (val chatError = (error as? ChatException)?.error) {
-						ChatError.OutOfCredits -> failedState.copy(isPaywallVisible = true)
-						ChatError.Unauthorized -> failedState.copy(isSignInVisible = true)
-						ChatError.ServiceUnavailable ->
-							failedState.copy(errorMessage = "Couldn't reach the chat service. Please try again.")
-						ChatError.NotSaved ->
-							failedState.copy(errorMessage = "Your reply couldn't be saved. Please try again.")
-						is ChatError.AttachmentUnreadable ->
-							failedState.copy(errorMessage = "Couldn't read ${chatError.name}.")
-						is ChatError.Rejected ->
-							failedState.copy(errorMessage = chatError.detail ?: "That request was rejected.")
-						null -> failedState.copy(errorMessage = "Couldn't send that message. Please try again.")
+					is SendMessageEvent.ReplyFile -> {
+						_uiState.update { state ->
+							state.copy(pendingTurn = state.pendingTurn?.let { it.copy(replyFiles = it.replyFiles + event.attachment) })
+						}
+						resolveFile(event.attachment)
+					}
+					is SendMessageEvent.Saved -> {
+						_uiState.update { state ->
+							state.copy(
+								newChatModelId = null,
+								pendingTurn = state.pendingTurn?.copy(savedUserMessageId = event.userMessageId),
+							).withoutPersistedPendingTurn()
+						}
+						activeChatId.value = event.chatId
+					}
+					is SendMessageEvent.Failed -> {
+						log("send failed: ${event.error}")
+						_uiState.update { state ->
+							val failedState = state.copy(pendingTurn = state.pendingTurn?.copy(isFailed = true))
+							when (val chatError = event.error) {
+								ChatError.OutOfCredits -> failedState.copy(isPaywallVisible = true)
+								ChatError.Unauthorized -> failedState.copy(isSignInVisible = true)
+								ChatError.ServiceUnavailable ->
+									failedState.copy(errorMessage = "Couldn't reach the chat service. Please try again.")
+								ChatError.NotSaved ->
+									failedState.copy(errorMessage = "Your reply couldn't be saved. Please try again.")
+								is ChatError.AttachmentUnreadable ->
+									failedState.copy(errorMessage = "Couldn't read ${chatError.name}.")
+								is ChatError.Rejected ->
+									failedState.copy(errorMessage = chatError.detail ?: "That request was rejected.")
+							}
+						}
 					}
 				}
 			}
@@ -187,11 +184,11 @@ class ChatViewModel @Inject constructor(
 		refreshModelsJob?.cancel()
 		_uiState.update { it.copy(isLoadingModels = true, modelsErrorMessage = null) }
 		refreshModelsJob = viewModelScope.launch {
-			val result = modelsRepository.refreshModels()
+			val outcome = modelsRepository.refreshModels()
 			_uiState.update {
 				it.copy(
 					isLoadingModels = false,
-					modelsErrorMessage = if (result.isFailure) "Could not load models. Please try again." else null,
+					modelsErrorMessage = if (outcome is Outcome.Err) "Could not load models. Please try again." else null,
 				)
 			}
 		}
@@ -205,19 +202,23 @@ class ChatViewModel @Inject constructor(
 		fileJobs[remoteId] = viewModelScope.launch {
 			try {
 				_uiState.update { it.copy(loadingFiles = it.loadingFiles + remoteId) }
-				val uri = chatRepository.resolveAttachment(attachment)
-				_uiState.update {
-					it.copy(
-						fileUris = it.fileUris + (remoteId to uri.toString()),
-						loadingFiles = it.loadingFiles - remoteId,
-					)
-				}
-			} catch (error: Exception) {
-				if (error is CancellationException) throw error
-				log("resolve file failed: $error")
-				_uiState.update { current ->
-					val failed = current.copy(loadingFiles = current.loadingFiles - remoteId, failedFiles = current.failedFiles + remoteId)
-					if ((error as? ChatException)?.error == ChatError.Unauthorized) failed.copy(isSignInVisible = true) else failed
+				when (val outcome = chatRepository.resolveAttachment(attachment)) {
+					is Outcome.Ok -> _uiState.update {
+						it.copy(
+							fileUris = it.fileUris + (remoteId to outcome.value.toString()),
+							loadingFiles = it.loadingFiles - remoteId,
+						)
+					}
+					is Outcome.Err -> {
+						log("resolve file failed: ${outcome.error}")
+						_uiState.update { current ->
+							val failed = current.copy(
+								loadingFiles = current.loadingFiles - remoteId,
+								failedFiles = current.failedFiles + remoteId,
+							)
+							if (outcome.error == ChatError.Unauthorized) failed.copy(isSignInVisible = true) else failed
+						}
+					}
 				}
 			} finally {
 				fileJobs.remove(remoteId)

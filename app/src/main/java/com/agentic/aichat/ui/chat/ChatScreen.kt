@@ -177,8 +177,8 @@ private fun ChatScreenContent(
 	var sentCount by rememberSaveable { mutableIntStateOf(0) }
 	val effectiveModelId = state.chat?.modelId ?: state.newChatModelId ?: models.firstOrNull()?.id
 	val selectedModel = models.firstOrNull { it.id == effectiveModelId } ?: models.firstOrNull()
-	val supportsReasoning = selectedModel?.reasoning?.levels?.isNotEmpty() == true
-	val levels = if (supportsReasoning) selectedModel.reasoning.levels else emptyList()
+	val supportsReasoning = selectedModel?.reasoning?.isNotEmpty() == true
+	val levels = if (supportsReasoning) selectedModel.reasoning else emptyList()
 	var selectedLevel by remember(state.chat?.id, selectedModel?.id) {
 		mutableStateOf(levels.firstOrNull { it.equals("medium", ignoreCase = true) } ?: levels.firstOrNull().orEmpty())
 	}
