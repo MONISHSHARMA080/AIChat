@@ -1,15 +1,13 @@
-import type { AuthUser } from "../types/auth.ts";
-import type { ChatListCursor, ChatRow, FileRow, MessageRow } from "../types/chat.ts";
-import { prepareTouchUserStatement } from "./userRepository.ts";
+import type { ChatListCursor, ChatRow, FileRow } from "../types/chat.ts";
 
 const CHAT_COLUMNS =
 	"id, userId, title, modelId, createdAt, updatedAt, lastMessageText, lastMessageAt";
-const MESSAGE_COLUMNS =
-	"id, chatId, role, content, reasoning, parts, createdAt, status, attachments";
-const FILE_COLUMNS = "id, messageId, chatId, userId, name, mimeType, size, r2Key, createdAt";
+const FILE_COLUMNS = "id, chatId, userId, name, mimeType, size, r2Key, createdAt";
 
 const UPSERT_CHAT_SQL = `INSERT INTO chats (${CHAT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET modelId = excluded.modelId, lastMessageText = excluded.lastMessageText, lastMessageAt = excluded.lastMessageAt, updatedAt = excluded.updatedAt WHERE chats.userId = excluded.userId RETURNING ${CHAT_COLUMNS}`;
-const UPSERT_MESSAGE_SQL = `INSERT INTO messages (${MESSAGE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(chatId, id) DO UPDATE SET content = excluded.content, reasoning = excluded.reasoning, parts = excluded.parts, status = excluded.status, attachments = CASE WHEN excluded.attachments = '[]' THEN messages.attachments ELSE excluded.attachments END`;
+const INSERT_FILE_SQL = `INSERT INTO files (${FILE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+const ATTACH_FILE_SQL =
+	"UPDATE files SET chatId = ? WHERE id = ? AND userId = ? AND chatId IS NULL";
 
 export async function getChatById(
 	db: D1Database,
@@ -22,47 +20,13 @@ export async function getChatById(
 		.first<ChatRow>();
 }
 
-export async function listRecentChatMessages(
-	db: D1Database,
-	chatId: string,
-	limit: number,
-): Promise<MessageRow[]> {
-	const boundedLimit = Math.max(1, limit);
-	const result = await db
-		.prepare(
-			`SELECT ${MESSAGE_COLUMNS} FROM messages
-       WHERE chatId = ?
-       ORDER BY createdAt DESC, rowid DESC
-       LIMIT ?`,
-		)
-		.bind(chatId, boundedLimit)
-		.all<MessageRow>();
-	return result.results.reverse();
-}
-
-export async function getChatFilesMetadata(
-	db: D1Database,
-	userId: string,
-	chatId: string,
-): Promise<FileRow[]> {
-	const result = await db
-		.prepare(
-			`SELECT ${FILE_COLUMNS} FROM message_files WHERE chatId = ? AND userId = ? ORDER BY createdAt DESC`,
-		)
-		.bind(chatId, userId)
-		.all<FileRow>();
-
-	return result.results;
-}
-
 export async function listChats(
 	db: D1Database,
 	userId: string,
 	limit: number,
 	cursor: ChatListCursor | null,
-): Promise<{ chats: ChatRow[]; nextCursor: string | null }> {
-	const boundedLimit = Math.max(1, limit);
-	const queryLimit = boundedLimit + 1;
+): Promise<{ chats: ChatRow[]; nextCursor: ChatListCursor | null }> {
+	const queryLimit = limit + 1;
 	const statement = cursor
 		? db
 				.prepare(
@@ -81,14 +45,31 @@ export async function listChats(
 				)
 				.bind(userId, queryLimit);
 
-	const result = await statement.all<ChatRow>();
-	const rows = result.results;
-	const hasMore = rows.length > boundedLimit;
-	const chats = hasMore ? rows.slice(0, boundedLimit) : rows;
+	const rows = (await statement.all<ChatRow>()).results;
+	const hasMore = rows.length > limit;
+	const chats = hasMore ? rows.slice(0, limit) : rows;
 	const lastChat = hasMore ? chats[chats.length - 1] : undefined;
-	const nextCursor = lastChat ? `${lastChat.updatedAt}:${lastChat.id}` : null;
 
-	return { chats, nextCursor };
+	return {
+		chats,
+		nextCursor: lastChat ? { updatedAt: lastChat.updatedAt, id: lastChat.id } : null,
+	};
+}
+
+export async function insertFile(db: D1Database, file: FileRow): Promise<void> {
+	await db
+		.prepare(INSERT_FILE_SQL)
+		.bind(
+			file.id,
+			file.chatId,
+			file.userId,
+			file.name,
+			file.mimeType,
+			file.size,
+			file.r2Key,
+			file.createdAt,
+		)
+		.run();
 }
 
 export async function getFileById(
@@ -97,7 +78,7 @@ export async function getFileById(
 	fileId: string,
 ): Promise<FileRow | null> {
 	return db
-		.prepare(`SELECT ${FILE_COLUMNS} FROM message_files WHERE id = ? AND userId = ? LIMIT 1`)
+		.prepare(`SELECT ${FILE_COLUMNS} FROM files WHERE id = ? AND userId = ? LIMIT 1`)
 		.bind(fileId, userId)
 		.first<FileRow>();
 }
@@ -110,32 +91,57 @@ export async function getChatFileById(
 ): Promise<FileRow | null> {
 	return db
 		.prepare(
-			`SELECT ${FILE_COLUMNS} FROM message_files WHERE id = ? AND userId = ? AND chatId = ? LIMIT 1`,
+			`SELECT ${FILE_COLUMNS} FROM files WHERE id = ? AND userId = ? AND (chatId = ? OR chatId IS NULL) LIMIT 1`,
 		)
 		.bind(fileId, userId, chatId)
 		.first<FileRow>();
 }
 
+export async function getChatFilesMetadata(
+	db: D1Database,
+	userId: string,
+	chatId: string,
+	pendingFileIds: readonly string[] = [],
+): Promise<FileRow[]> {
+	if (pendingFileIds.length === 0) {
+		const result = await db
+			.prepare(
+				`SELECT ${FILE_COLUMNS} FROM files WHERE chatId = ? AND userId = ? ORDER BY createdAt DESC`,
+			)
+			.bind(chatId, userId)
+			.all<FileRow>();
+		return result.results;
+	}
+
+	const placeholders = pendingFileIds.map(() => "?").join(", ");
+	const result = await db
+		.prepare(
+			`SELECT ${FILE_COLUMNS} FROM files WHERE userId = ? AND (chatId = ? OR (chatId IS NULL AND id IN (${placeholders}))) ORDER BY createdAt DESC`,
+		)
+		.bind(userId, chatId, ...pendingFileIds)
+		.all<FileRow>();
+	return result.results;
+}
+
 export async function saveChatTurn(
 	db: D1Database,
 	input: {
-		user: AuthUser;
+		userId: string;
 		chatId: string;
 		title: string;
 		modelId: string;
-		messages: readonly MessageRow[];
-		files: readonly FileRow[];
 		preview: string;
 		at: number;
+		attachedFileIds: readonly string[];
+		generatedFiles: readonly FileRow[];
 	},
 ): Promise<ChatRow | null> {
 	const statements: D1PreparedStatement[] = [
-		prepareTouchUserStatement(db, input.user, input.at),
 		db
 			.prepare(UPSERT_CHAT_SQL)
 			.bind(
 				input.chatId,
-				input.user.uid,
+				input.userId,
 				input.title,
 				input.modelId,
 				input.at,
@@ -145,31 +151,16 @@ export async function saveChatTurn(
 			),
 	];
 
-	for (const message of input.messages) {
-		statements.push(
-			db
-				.prepare(UPSERT_MESSAGE_SQL)
-				.bind(
-					message.id,
-					message.chatId,
-					message.role,
-					message.content,
-					message.reasoning,
-					message.parts,
-					message.createdAt,
-					message.status,
-					message.attachments,
-				),
-		);
+	for (const fileId of input.attachedFileIds) {
+		statements.push(db.prepare(ATTACH_FILE_SQL).bind(input.chatId, fileId, input.userId));
 	}
 
-	for (const file of input.files) {
+	for (const file of input.generatedFiles) {
 		statements.push(
 			db
-				.prepare(`INSERT INTO message_files (${FILE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+				.prepare(INSERT_FILE_SQL)
 				.bind(
 					file.id,
-					file.messageId,
 					file.chatId,
 					file.userId,
 					file.name,
@@ -182,6 +173,6 @@ export async function saveChatTurn(
 	}
 
 	const results = await db.batch(statements);
-	const chatRows = results[1]?.results as ChatRow[] | undefined;
+	const chatRows = results[0]?.results as ChatRow[] | undefined;
 	return chatRows?.[0] ?? null;
 }

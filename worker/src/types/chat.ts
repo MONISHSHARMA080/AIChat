@@ -1,5 +1,3 @@
-import type { AuthUser } from "./auth.ts";
-
 export interface ModelPricing {
 	input: number;
 	output: number;
@@ -16,29 +14,9 @@ export interface ChatRow {
 	lastMessageAt: number | null;
 }
 
-export interface MessageAttachmentMetadata {
-	id: string;
-	name: string;
-	mimeType: string;
-	size: number;
-}
-
-export interface MessageRow {
-	id: string;
-	chatId: string;
-	role: "user" | "assistant" | "system";
-	content: string;
-	reasoning: string | null;
-	parts: string;
-	createdAt: number;
-	status: string;
-	attachments: string;
-}
-
 export interface FileRow {
 	id: string;
-	messageId: string | null;
-	chatId: string;
+	chatId: string | null;
 	userId: string;
 	name: string;
 	mimeType: string;
@@ -47,28 +25,7 @@ export interface FileRow {
 	createdAt: number;
 }
 
-export interface StoredFile extends FileRow {
-	url: string;
-}
-
 export interface ChatListCursor {
 	updatedAt: number;
 	id: string;
-}
-
-export interface ChatAgentProps {
-	user: AuthUser;
-	chatId: string;
-	chat: ChatRow | null;
-}
-
-export interface ChatAgentState {
-	chatId: string;
-	chat: ChatRow | null;
-}
-
-export interface BillingRetryPayload {
-	uid: string;
-	gatewayCostUsd: number;
-	idempotencyKey: string;
 }

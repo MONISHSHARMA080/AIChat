@@ -4,52 +4,47 @@ import { getChatFileById, getChatFilesMetadata } from "../repositories/chatRepos
 import {
 	fileUrlForId,
 	isReadableTextMediaType,
-	MAX_GENERATED_FILE_BYTES,
-	MAX_GENERATED_FILES_PER_TURN,
+	MAX_FILE_BYTES,
 	MAX_READABLE_TEXT_CHARS,
-	sanitizeMimeType,
 	storeFileInR2,
 } from "../services/chatMediaService.ts";
-import type { StoredFile } from "../types/chat.ts";
+import type { FileRow } from "../types/chat.ts";
+
+const MAX_GENERATED_FILES_PER_TURN = 10;
 
 export function createChatTools(context: {
 	db: D1Database;
 	filesBucket: R2Bucket;
 	uid: string;
 	chatId: string;
-	uploadedFiles: StoredFile[];
-	generatedFiles: StoredFile[];
+	attachedFileIds: readonly string[];
+	generatedFiles: FileRow[];
 }) {
 	return {
 		listChatFiles: tool({
 			description: "List files uploaded or generated in this chat session.",
 			inputSchema: z.object({}),
 			execute: async () => {
-				const savedFiles = await getChatFilesMetadata(context.db, context.uid, context.chatId);
-				const seenIds = new Set<string>();
-				const files: Array<{
-					id: string;
-					name: string;
-					mimeType: string;
-					size: number;
-					url: string;
-					createdAt: number;
-				}> = [];
-				for (const file of [...context.generatedFiles, ...context.uploadedFiles, ...savedFiles]) {
-					if (seenIds.has(file.id)) {
-						continue;
-					}
-					seenIds.add(file.id);
-					files.push({
-						id: file.id,
-						name: file.name,
-						mimeType: file.mimeType,
-						size: file.size,
-						url: fileUrlForId(file.id),
-						createdAt: file.createdAt,
-					});
-				}
-				return { files };
+				const savedFiles = await getChatFilesMetadata(
+					context.db,
+					context.uid,
+					context.chatId,
+					context.attachedFileIds,
+				);
+				const filesById = new Map(
+					[...savedFiles, ...context.generatedFiles].map((file) => [
+						file.id,
+						{
+							id: file.id,
+							name: file.name,
+							mimeType: file.mimeType,
+							size: file.size,
+							url: fileUrlForId(file.id),
+							createdAt: file.createdAt,
+						},
+					]),
+				);
+				return { files: [...filesById.values()] };
 			},
 		}),
 
@@ -61,7 +56,6 @@ export function createChatTools(context: {
 			execute: async ({ fileId }) => {
 				const file =
 					context.generatedFiles.find((entry) => entry.id === fileId) ??
-					context.uploadedFiles.find((entry) => entry.id === fileId) ??
 					(await getChatFileById(context.db, context.uid, context.chatId, fileId));
 				if (!file) {
 					return { found: false, error: "file not found" };
@@ -90,10 +84,11 @@ export function createChatTools(context: {
 					id: file.id,
 					name: file.name,
 					mimeType: file.mimeType,
+					size: file.size,
 					truncated,
 					content:
 						decoded.length > MAX_READABLE_TEXT_CHARS
-							? decoded.slice(0, MAX_READABLE_TEXT_CHARS)
+							? decoded.slice(0, MAX_READABLE_TEXT_CHARS).toWellFormed()
 							: decoded,
 				};
 			},
@@ -103,17 +98,19 @@ export function createChatTools(context: {
 			description:
 				"Create a downloadable text, markdown, JSON, CSV, or code file to include in the assistant response.",
 			inputSchema: z.object({
-				name: z.string().min(1),
+				name: z.string().trim().min(1).max(255),
 				mimeType: z.string().min(1).default("text/plain"),
-				content: z.string(),
+				content: z.string().min(1),
 			}),
 			execute: async ({ name, mimeType, content }) => {
 				if (context.generatedFiles.length >= MAX_GENERATED_FILES_PER_TURN) {
 					return { created: false, error: "maximum generated file limit reached" };
 				}
-				const safeMimeType = sanitizeMimeType(mimeType, "text/plain");
+				if (!isReadableTextMediaType(mimeType)) {
+					return { created: false, error: "mimeType must be a text media type" };
+				}
 				const encoded = new TextEncoder().encode(content);
-				if (encoded.byteLength > MAX_GENERATED_FILE_BYTES) {
+				if (encoded.byteLength > MAX_FILE_BYTES) {
 					return { created: false, error: "file exceeds maximum byte size" };
 				}
 
@@ -121,9 +118,9 @@ export function createChatTools(context: {
 					filesBucket: context.filesBucket,
 					uid: context.uid,
 					chatId: context.chatId,
-					messageId: null,
 					name,
-					mimeType: safeMimeType,
+					mimeType,
+					fallbackMimeType: "text/plain",
 					bytes: encoded,
 				});
 				context.generatedFiles.push(generatedFile);
@@ -133,19 +130,7 @@ export function createChatTools(context: {
 					name: generatedFile.name,
 					mimeType: generatedFile.mimeType,
 					size: generatedFile.size,
-					url: generatedFile.url,
-				};
-			},
-		}),
-
-		getCurrentTime: tool({
-			description: "Get the current UTC date and timestamp.",
-			inputSchema: z.object({}),
-			execute: async () => {
-				const now = Date.now();
-				return {
-					iso: new Date(now).toISOString(),
-					timestampMs: now,
+					url: fileUrlForId(generatedFile.id),
 				};
 			},
 		}),

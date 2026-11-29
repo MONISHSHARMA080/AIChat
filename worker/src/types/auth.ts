@@ -7,11 +7,9 @@ export interface AuthUser {
 	provider: string;
 	emailVerified: boolean;
 	isAnonymous: boolean;
-	tenantId: string | null;
-	authTimeMs: number;
 }
 
-export interface SyncedUser extends Omit<AuthUser, "tenantId" | "authTimeMs"> {
+export interface SyncedUser extends AuthUser {
 	createdAt: number;
 	updatedAt: number;
 	lastSeenAt: number;

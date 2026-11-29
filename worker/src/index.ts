@@ -2,103 +2,67 @@ import { AppError } from "./errors.ts";
 import { handleSyncUserRequest } from "./handlers/authHandler.ts";
 import { handleChatAgentRequest } from "./handlers/chatAgentHandler.ts";
 import { handleListChatsRequest } from "./handlers/chatListHandler.ts";
-import { handleGetFileRequest } from "./handlers/filesHandler.ts";
+import { handleGetChatMessagesRequest } from "./handlers/chatMessagesHandler.ts";
+import { handleDownloadFileRequest, handleUploadFileRequest } from "./handlers/filesHandler.ts";
 import { handleListModelsRequest } from "./handlers/modelsHandler.ts";
 import { handleGetUsageRequest } from "./handlers/usageHandler.ts";
-import { withFirebaseAuth } from "./middleware/firebaseAuth.ts";
+import { authenticateRequest } from "./middleware/firebaseAuth.ts";
 
 export { ChatAgent } from "./agents/chatAgent.ts";
-
-const HEALTH_ROUTE = new URLPattern({ pathname: "/health{/}?" });
-const AUTH_SYNC_ROUTE = new URLPattern({ pathname: "/auth/sync{/}?" });
-const USAGE_ROUTE = new URLPattern({ pathname: "/usage{/}?" });
-const MODELS_ROUTE = new URLPattern({ pathname: "/models{/}?" });
-const CHAT_AGENT_ROUTE = new URLPattern({ pathname: "/agents/chat-agent{/:chatId}?{/*}?" });
-const CHATS_ROUTE = new URLPattern({ pathname: "/chats{/}?" });
-const FILE_ROUTE = new URLPattern({ pathname: "/files/:fileId{/}?" });
 
 function errorResponse(status: number, code: string, message: string): Response {
 	return Response.json({ error: { code, message } }, { status });
 }
 
-function decodeParam(raw: string | undefined): string {
-	if (!raw) {
-		throw new AppError("invalid-argument", "invalid path parameter");
+function assertMethod(request: Request, method: string): void {
+	if (request.method !== method) {
+		throw new AppError("method-not-allowed", "method not allowed");
 	}
-	try {
-		return decodeURIComponent(raw);
-	} catch {
-		throw new AppError("invalid-argument", "invalid path encoding");
-	}
+}
+
+function normalizePathname(raw: string): string {
+	return raw.length > 1 && raw.endsWith("/") ? raw.slice(0, -1) : raw;
 }
 
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		try {
-			const url = new URL(request.url);
-			const pathname = { pathname: url.pathname };
+			const pathname = normalizePathname(new URL(request.url).pathname);
 
-			if (HEALTH_ROUTE.test(pathname)) {
-				if (request.method !== "GET") {
-					return errorResponse(405, "invalid-argument", "method not allowed");
-				}
+			if (pathname === "/health") {
+				assertMethod(request, "GET");
 				return Response.json({ status: "ok" });
 			}
 
-			return await withFirebaseAuth(request, env, async (user) => {
-				if (AUTH_SYNC_ROUTE.test(pathname)) {
-					if (request.method !== "POST") {
-						return errorResponse(405, "invalid-argument", "method not allowed");
-					}
+			const user = await authenticateRequest(request, env);
+
+			switch (pathname) {
+				case "/auth/sync":
+					assertMethod(request, "POST");
 					return await handleSyncUserRequest(env, user);
-				}
-
-				if (USAGE_ROUTE.test(pathname)) {
-					if (request.method !== "GET") {
-						return errorResponse(405, "invalid-argument", "method not allowed");
-					}
+				case "/usage":
+					assertMethod(request, "GET");
 					return await handleGetUsageRequest(env, user);
-				}
-
-				if (MODELS_ROUTE.test(pathname)) {
-					if (request.method !== "GET") {
-						return errorResponse(405, "invalid-argument", "method not allowed");
-					}
+				case "/models":
+					assertMethod(request, "GET");
 					return await handleListModelsRequest(env, ctx);
-				}
-
-				const chatAgentMatch = CHAT_AGENT_ROUTE.exec(pathname);
-				if (chatAgentMatch) {
-					const rawChatId = chatAgentMatch.pathname.groups.chatId;
-					return await handleChatAgentRequest(
-						request,
-						env,
-						user,
-						rawChatId ? decodeParam(rawChatId) : null,
-					);
-				}
-
-				if (CHATS_ROUTE.test(pathname)) {
-					if (request.method !== "GET") {
-						return errorResponse(405, "invalid-argument", "method not allowed");
-					}
+				case "/agents/chat-agent":
+					return await handleChatAgentRequest(request, env, user);
+				case "/chats":
+					assertMethod(request, "POST");
 					return await handleListChatsRequest(request, env, user);
-				}
-
-				const fileMatch = FILE_ROUTE.exec(pathname);
-				if (fileMatch) {
-					if (request.method !== "GET") {
-						return errorResponse(405, "invalid-argument", "method not allowed");
-					}
-					return await handleGetFileRequest(
-						env,
-						user,
-						decodeParam(fileMatch.pathname.groups.fileId),
-					);
-				}
-
-				return errorResponse(404, "not-found", "not found");
-			});
+				case "/chats/messages":
+					assertMethod(request, "POST");
+					return await handleGetChatMessagesRequest(request, env, user);
+				case "/files":
+					assertMethod(request, "POST");
+					return await handleUploadFileRequest(request, env, user);
+				case "/files/download":
+					assertMethod(request, "POST");
+					return await handleDownloadFileRequest(request, env, user);
+				default:
+					return errorResponse(404, "not-found", "not found");
+			}
 		} catch (error) {
 			if (error instanceof AppError) {
 				return errorResponse(error.status, error.code, error.message);
