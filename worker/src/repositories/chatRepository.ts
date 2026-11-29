@@ -1,13 +1,21 @@
-import type { ChatListCursor, ChatRow, FileRow } from "../types/chat.ts";
+export interface ChatRow {
+	id: string;
+	userId: string;
+	title: string;
+	modelId: string;
+	createdAt: number;
+	updatedAt: number;
+	lastMessageText: string | null;
+	lastMessageAt: number | null;
+}
+
+export interface ChatListCursor {
+	updatedAt: number;
+	id: string;
+}
 
 const CHAT_COLUMNS =
 	"id, userId, title, modelId, createdAt, updatedAt, lastMessageText, lastMessageAt";
-const FILE_COLUMNS = "id, chatId, userId, name, mimeType, size, r2Key, createdAt";
-
-const UPSERT_CHAT_SQL = `INSERT INTO chats (${CHAT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET modelId = excluded.modelId, lastMessageText = excluded.lastMessageText, lastMessageAt = excluded.lastMessageAt, updatedAt = excluded.updatedAt WHERE chats.userId = excluded.userId RETURNING ${CHAT_COLUMNS}`;
-const INSERT_FILE_SQL = `INSERT INTO files (${FILE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
-const ATTACH_FILE_SQL =
-	"UPDATE files SET chatId = ? WHERE id = ? AND userId = ? AND chatId IS NULL";
 
 export async function getChatById(
 	db: D1Database,
@@ -56,73 +64,6 @@ export async function listChats(
 	};
 }
 
-export async function insertFile(db: D1Database, file: FileRow): Promise<void> {
-	await db
-		.prepare(INSERT_FILE_SQL)
-		.bind(
-			file.id,
-			file.chatId,
-			file.userId,
-			file.name,
-			file.mimeType,
-			file.size,
-			file.r2Key,
-			file.createdAt,
-		)
-		.run();
-}
-
-export async function getFileById(
-	db: D1Database,
-	userId: string,
-	fileId: string,
-): Promise<FileRow | null> {
-	return db
-		.prepare(`SELECT ${FILE_COLUMNS} FROM files WHERE id = ? AND userId = ? LIMIT 1`)
-		.bind(fileId, userId)
-		.first<FileRow>();
-}
-
-export async function getChatFileById(
-	db: D1Database,
-	userId: string,
-	chatId: string,
-	fileId: string,
-): Promise<FileRow | null> {
-	return db
-		.prepare(
-			`SELECT ${FILE_COLUMNS} FROM files WHERE id = ? AND userId = ? AND (chatId = ? OR chatId IS NULL) LIMIT 1`,
-		)
-		.bind(fileId, userId, chatId)
-		.first<FileRow>();
-}
-
-export async function getChatFilesMetadata(
-	db: D1Database,
-	userId: string,
-	chatId: string,
-	pendingFileIds: readonly string[] = [],
-): Promise<FileRow[]> {
-	if (pendingFileIds.length === 0) {
-		const result = await db
-			.prepare(
-				`SELECT ${FILE_COLUMNS} FROM files WHERE chatId = ? AND userId = ? ORDER BY createdAt DESC`,
-			)
-			.bind(chatId, userId)
-			.all<FileRow>();
-		return result.results;
-	}
-
-	const placeholders = pendingFileIds.map(() => "?").join(", ");
-	const result = await db
-		.prepare(
-			`SELECT ${FILE_COLUMNS} FROM files WHERE userId = ? AND (chatId = ? OR (chatId IS NULL AND id IN (${placeholders}))) ORDER BY createdAt DESC`,
-		)
-		.bind(userId, chatId, ...pendingFileIds)
-		.all<FileRow>();
-	return result.results;
-}
-
 export async function saveChatTurn(
 	db: D1Database,
 	input: {
@@ -132,47 +73,27 @@ export async function saveChatTurn(
 		modelId: string;
 		preview: string;
 		at: number;
-		attachedFileIds: readonly string[];
-		generatedFiles: readonly FileRow[];
 	},
-): Promise<ChatRow | null> {
-	const statements: D1PreparedStatement[] = [
-		db
-			.prepare(UPSERT_CHAT_SQL)
-			.bind(
-				input.chatId,
-				input.userId,
-				input.title,
-				input.modelId,
-				input.at,
-				input.at,
-				input.preview,
-				input.at,
-			),
-	];
-
-	for (const fileId of input.attachedFileIds) {
-		statements.push(db.prepare(ATTACH_FILE_SQL).bind(input.chatId, fileId, input.userId));
-	}
-
-	for (const file of input.generatedFiles) {
-		statements.push(
-			db
-				.prepare(INSERT_FILE_SQL)
-				.bind(
-					file.id,
-					file.chatId,
-					file.userId,
-					file.name,
-					file.mimeType,
-					file.size,
-					file.r2Key,
-					file.createdAt,
-				),
-		);
-	}
-
-	const results = await db.batch(statements);
-	const chatRows = results[0]?.results as ChatRow[] | undefined;
-	return chatRows?.[0] ?? null;
+): Promise<void> {
+	await db
+		.prepare(
+			`INSERT INTO chats (${CHAT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         modelId = excluded.modelId,
+         lastMessageText = excluded.lastMessageText,
+         lastMessageAt = excluded.lastMessageAt,
+         updatedAt = excluded.updatedAt
+       WHERE chats.userId = excluded.userId`,
+		)
+		.bind(
+			input.chatId,
+			input.userId,
+			input.title,
+			input.modelId,
+			input.at,
+			input.at,
+			input.preview,
+			input.at,
+		)
+		.run();
 }

@@ -1,18 +1,48 @@
 import { Buffer } from "node:buffer";
 import { isFileUIPart, type UIMessage } from "ai";
-import type { FileRow } from "../types/chat.ts";
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_READABLE_TEXT_CHARS = 24_000;
 
 const FILE_URL_PREFIX = "/files/";
 
-function baseMimeType(mediaType: string): string {
-	return mediaType.split(";")[0].trim().toLowerCase();
+export interface StoredFile {
+	id: string;
+	name: string;
+	mimeType: string;
+	size: number;
+	r2Key: string;
+	createdAt: number;
+}
+
+export function r2KeyFor(uid: string, fileId: string): string {
+	return `users/${uid}/files/${fileId}`;
+}
+
+export function fileUrlForId(fileId: string): string {
+	return `${FILE_URL_PREFIX}${fileId}`;
+}
+
+export function isValidFileId(fileId: string): boolean {
+	return (
+		fileId.length > 0 &&
+		!fileId.includes("/") &&
+		!fileId.includes("..") &&
+		!fileId.includes("?") &&
+		!fileId.includes("#")
+	);
+}
+
+export function extractFileIdFromUrl(url: string): string | null {
+	if (!url.startsWith(FILE_URL_PREFIX)) {
+		return null;
+	}
+	const fileId = url.slice(FILE_URL_PREFIX.length);
+	return isValidFileId(fileId) ? fileId : null;
 }
 
 export function isReadableTextMediaType(mediaType: string): boolean {
-	const normalized = baseMimeType(mediaType);
+	const normalized = mediaType.split(";")[0].trim().toLowerCase();
 	return (
 		normalized.startsWith("text/") ||
 		normalized === "application/json" ||
@@ -22,46 +52,29 @@ export function isReadableTextMediaType(mediaType: string): boolean {
 	);
 }
 
-export function fileUrlForId(fileId: string): string {
-	return `${FILE_URL_PREFIX}${fileId}`;
-}
-
-export function extractFileIdFromUrl(url: string): string | null {
-	if (!url.startsWith(FILE_URL_PREFIX)) {
-		return null;
-	}
-	const fileId = url.slice(FILE_URL_PREFIX.length);
-	if (!fileId || fileId.includes("/") || fileId.includes("?") || fileId.includes("#")) {
-		return null;
-	}
-	return fileId;
-}
-
 export async function storeFileInR2(input: {
 	filesBucket: R2Bucket;
 	uid: string;
-	chatId: string | null;
 	name: string;
 	mimeType: string;
 	bytes: Uint8Array;
 	fallbackMimeType?: string;
-}): Promise<FileRow> {
+}): Promise<StoredFile> {
 	const trimmedMime = input.mimeType.trim();
-	const safeMimeType = trimmedMime.includes("/")
+	const mimeType = trimmedMime.includes("/")
 		? trimmedMime
 		: (input.fallbackMimeType ?? "application/octet-stream");
-	const fileName = input.name.trim() || "file";
-	const fileId = crypto.randomUUID();
-	const r2Key = `users/${input.uid}/files/${fileId}`;
+	const name = input.name.trim() || "file";
+	const id = crypto.randomUUID();
+	const r2Key = r2KeyFor(input.uid, id);
 	await input.filesBucket.put(r2Key, input.bytes, {
-		httpMetadata: { contentType: safeMimeType },
+		httpMetadata: { contentType: mimeType },
+		customMetadata: { name },
 	});
 	return {
-		id: fileId,
-		chatId: input.chatId,
-		userId: input.uid,
-		name: fileName,
-		mimeType: safeMimeType,
+		id,
+		name,
+		mimeType,
 		size: input.bytes.byteLength,
 		r2Key,
 		createdAt: Date.now(),
@@ -70,7 +83,7 @@ export async function storeFileInR2(input: {
 
 export async function deleteFilesFromR2(
 	filesBucket: R2Bucket,
-	files: readonly FileRow[],
+	files: readonly StoredFile[],
 ): Promise<void> {
 	if (files.length === 0) {
 		return;
@@ -105,7 +118,7 @@ export async function hydrateModelMessages(
 	const dataUrls = new Map<string, { mimeType: string; url: string }>();
 	await Promise.all(
 		[...recentIds].map(async (fileId) => {
-			const object = await filesBucket.get(`users/${uid}/files/${fileId}`);
+			const object = await filesBucket.get(r2KeyFor(uid, fileId));
 			if (!object) return;
 			if (object.size > MAX_FILE_BYTES) {
 				await object.body.cancel();

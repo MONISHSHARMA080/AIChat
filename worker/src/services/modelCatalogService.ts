@@ -1,9 +1,7 @@
 import { z } from "zod";
-import { REQUEST_TIMEOUT_MS } from "../env.ts";
-import type { ModelPricing } from "../types/chat.ts";
+import { parsePositiveNumber, REQUEST_TIMEOUT_MS } from "../http.ts";
 
 const VERCEL_AI_GATEWAY_MODELS_URL = "https://ai-gateway.vercel.sh/v1/models";
-const MODEL_CATALOG_CACHE_URL = "https://cache.aichat.internal/ai-models/catalog-v2";
 
 const gatewayModelsSchema = z.object({
 	data: z.array(
@@ -34,7 +32,7 @@ export interface ModelInfo {
 	id: string;
 	name: string;
 	description: string | null;
-	pricing: ModelPricing | null;
+	pricing: { input: number; output: number } | null;
 	reasoning: string[];
 	provider: string;
 	logoUrl: string | null;
@@ -48,27 +46,11 @@ function parsePrice(value: string | number | null | undefined): number | null {
 	return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-export async function fetchAvailableModels(options: {
-	logoBaseUrl: string;
-	cacheTtlHours: number;
-	ctx: Pick<ExecutionContext, "waitUntil">;
-}): Promise<ModelInfo[]> {
-	const cacheTtlSeconds = Math.max(1, Math.floor(options.cacheTtlHours * 3600));
-	const cacheKeyRequest = new Request(MODEL_CATALOG_CACHE_URL, { method: "GET" });
-
-	try {
-		const cachedResponse = await caches.default.match(cacheKeyRequest);
-		if (cachedResponse) {
-			return (await cachedResponse.json()) as ModelInfo[];
-		}
-	} catch (error) {
-		console.warn({
-			event: "model_catalog_cache_read_failed",
-			error: error instanceof Error ? error.message : String(error),
-		});
-	}
-
+export async function fetchAvailableModels(env: Env): Promise<ModelInfo[]> {
+	const cacheTtlHours = parsePositiveNumber(env.MODEL_CACHE_TTL_HOURS, "MODEL_CACHE_TTL_HOURS", 6);
+	const cacheTtl = Math.max(1, Math.floor(cacheTtlHours * 3600));
 	const response = await fetch(VERCEL_AI_GATEWAY_MODELS_URL, {
+		cf: { cacheTtl, cacheEverything: true },
 		signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 	});
 	if (!response.ok) {
@@ -76,21 +58,21 @@ export async function fetchAvailableModels(options: {
 		throw new Error(`catalog request failed: ${response.status}`);
 	}
 
-	const parsedCatalog = gatewayModelsSchema.parse(await response.json());
-	const trimmedLogoBase = options.logoBaseUrl.trim();
-	const normalizedLogoBase = trimmedLogoBase
+	const parsed = gatewayModelsSchema.parse(await response.json());
+	const trimmedLogoBase = (env.LOGO_BASE_URL ?? "").trim();
+	const logoBase = trimmedLogoBase
 		? trimmedLogoBase.endsWith("/")
 			? trimmedLogoBase
 			: `${trimmedLogoBase}/`
 		: "";
 
-	const models: ModelInfo[] = parsedCatalog.data
+	return parsed.data
 		.filter((entry) => (entry.type ?? "language") === "language")
 		.map((entry) => {
 			const input = parsePrice(entry.pricing?.input);
 			const output = parsePrice(entry.pricing?.output);
 			const provider = entry.id.split("/")[0] || "other";
-			const reasoningLevels = (entry.reasoning_options ?? [])
+			const reasoning = (entry.reasoning_options ?? [])
 				.filter((option) => option.type === "effort")
 				.flatMap((option) => option.values ?? []);
 			return {
@@ -98,32 +80,11 @@ export async function fetchAvailableModels(options: {
 				name: entry.name,
 				description: entry.description ?? null,
 				pricing: input !== null && output !== null ? { input, output } : null,
-				reasoning: [...new Set(reasoningLevels)],
+				reasoning: [...new Set(reasoning)],
 				provider,
-				logoUrl: normalizedLogoBase
-					? new URL(`logos/${provider.toLowerCase()}.svg`, normalizedLogoBase).toString()
+				logoUrl: logoBase
+					? new URL(`logos/${provider.toLowerCase()}.svg`, logoBase).toString()
 					: null,
 			};
 		});
-
-	options.ctx.waitUntil(
-		caches.default
-			.put(
-				cacheKeyRequest,
-				new Response(JSON.stringify(models), {
-					headers: {
-						"Content-Type": "application/json",
-						"Cache-Control": `public, max-age=${cacheTtlSeconds}`,
-					},
-				}),
-			)
-			.catch((error) => {
-				console.warn({
-					event: "model_catalog_cache_write_failed",
-					error: error instanceof Error ? error.message : String(error),
-				});
-			}),
-	);
-
-	return models;
 }

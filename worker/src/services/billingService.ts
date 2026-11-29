@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { REQUEST_TIMEOUT_MS, type BillingConfig, type RevenueCatConfig } from "../env.ts";
+import { parsePositiveNumber, REQUEST_TIMEOUT_MS, requireEnv } from "../http.ts";
 
 const REVENUECAT_BASE_URL = "https://api.revenuecat.com/v2";
 
@@ -13,18 +13,30 @@ const coinBalancesSchema = z.object({
 	),
 });
 
-interface Usage {
-	synced: boolean;
-	balance: number;
-	balances: { code: string; name: string; balance: number }[];
+export interface BillingConfig {
+	projectId: string;
+	coinCode: string;
+	secretApiKey: string;
+	usdPerCoin: number;
 }
 
-async function readErrorText(response: Response): Promise<string> {
-	return (await response.text()).slice(0, 500);
+export function getRevenueCatConfig(env: Env): Omit<BillingConfig, "usdPerCoin"> {
+	return {
+		projectId: requireEnv(env.REVENUECAT_PROJECT_ID, "REVENUECAT_PROJECT_ID"),
+		coinCode: env.REVENUECAT_COIN_CODE?.trim() || "COIN",
+		secretApiKey: requireEnv(env.REVENUECAT_SECRET_API_KEY, "REVENUECAT_SECRET_API_KEY"),
+	};
 }
 
-function requestRevenueCat(
-	config: RevenueCatConfig,
+export function getBillingConfig(env: Env): BillingConfig {
+	return {
+		...getRevenueCatConfig(env),
+		usdPerCoin: parsePositiveNumber(env.USD_PER_COIN, "USD_PER_COIN"),
+	};
+}
+
+function rcFetch(
+	config: Omit<BillingConfig, "usdPerCoin">,
 	path: string,
 	init: Omit<RequestInit, "headers"> & { headers?: Record<string, string> } = {},
 ): Promise<Response> {
@@ -39,40 +51,22 @@ function requestRevenueCat(
 	});
 }
 
-function postCoinDeduction(
-	config: BillingConfig,
-	uid: string,
-	coins: number,
-	idempotencyKey: string,
-): Promise<Response> {
-	return requestRevenueCat(
-		config,
-		`/projects/${encodeURIComponent(config.projectId)}/customers/${encodeURIComponent(uid)}/virtual_currencies/transactions`,
-		{
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-				"Idempotency-Key": idempotencyKey,
-			},
-			body: JSON.stringify({
-				adjustments: { [config.coinCode]: -coins },
-			}),
-		},
-	);
-}
-
-export async function getUserUsage(config: RevenueCatConfig, uid: string): Promise<Usage> {
-	const response = await requestRevenueCat(
+export async function getUserUsage(config: Omit<BillingConfig, "usdPerCoin">, uid: string) {
+	const response = await rcFetch(
 		config,
 		`/projects/${encodeURIComponent(config.projectId)}/customers/${encodeURIComponent(uid)}/virtual_currencies?include_empty_balances=true`,
 	);
 	if (response.status === 404) {
 		await response.body?.cancel();
-		return { synced: false, balance: 0, balances: [] };
+		return {
+			synced: false,
+			balance: 0,
+			balances: [] as { code: string; name: string; balance: number }[],
+		};
 	}
 	if (!response.ok) {
 		throw new Error(
-			`revenueCat balance lookup ${response.status}: ${await readErrorText(response)}`,
+			`revenueCat balance lookup ${response.status}: ${(await response.text()).slice(0, 500)}`,
 		);
 	}
 
@@ -90,10 +84,6 @@ export async function getUserUsage(config: RevenueCatConfig, uid: string): Promi
 	return { synced: true, balance, balances };
 }
 
-export async function getUserCoinBalance(config: RevenueCatConfig, uid: string): Promise<number> {
-	return (await getUserUsage(config, uid)).balance;
-}
-
 export async function deductCoinsOrThrow(
 	config: BillingConfig,
 	uid: string,
@@ -108,26 +98,28 @@ export async function deductCoinsOrThrow(
 		1,
 		Math.ceil(Number((gatewayCostUsd / config.usdPerCoin).toFixed(7))),
 	);
+	const path = `/projects/${encodeURIComponent(config.projectId)}/customers/${encodeURIComponent(uid)}/virtual_currencies/transactions`;
+	const charge = (coins: number, key: string) =>
+		rcFetch(config, path, {
+			method: "POST",
+			headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+			body: JSON.stringify({ adjustments: { [config.coinCode]: -coins } }),
+		});
 
-	const response = await postCoinDeduction(config, uid, coinsToCharge, idempotencyKey);
+	const response = await charge(coinsToCharge, idempotencyKey);
 	if (response.status === 422) {
 		await response.body?.cancel();
-		const currentBalance = await getUserCoinBalance(config, uid);
+		const currentBalance = (await getUserUsage(config, uid)).balance;
 		const chargedCoins = Math.min(coinsToCharge, currentBalance);
 
 		if (chargedCoins > 0) {
-			const fallbackResponse = await postCoinDeduction(
-				config,
-				uid,
-				chargedCoins,
-				`${idempotencyKey}:fallback`,
-			);
-			if (!fallbackResponse.ok) {
+			const fallback = await charge(chargedCoins, `${idempotencyKey}:fallback`);
+			if (!fallback.ok) {
 				throw new Error(
-					`fallback deduction ${fallbackResponse.status}: ${await readErrorText(fallbackResponse)}`,
+					`fallback deduction ${fallback.status}: ${(await fallback.text()).slice(0, 500)}`,
 				);
 			}
-			await fallbackResponse.body?.cancel();
+			await fallback.body?.cancel();
 		}
 
 		console.warn({
@@ -143,7 +135,7 @@ export async function deductCoinsOrThrow(
 	}
 
 	if (!response.ok) {
-		throw new Error(`deduction ${response.status}: ${await readErrorText(response)}`);
+		throw new Error(`deduction ${response.status}: ${(await response.text()).slice(0, 500)}`);
 	}
 	await response.body?.cancel();
 }

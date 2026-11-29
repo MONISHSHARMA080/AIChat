@@ -3,12 +3,10 @@ import {
 	type ChatResponseResult,
 	type OnChatMessageOptions,
 } from "@cloudflare/ai-chat";
-import type { Connection } from "agents";
 import {
 	convertToModelMessages,
 	createGateway,
 	createUIMessageStreamResponse,
-	isFileUIPart,
 	isStepCount,
 	isTextUIPart,
 	pruneMessages,
@@ -17,19 +15,19 @@ import {
 	type GenerateTextOnEndCallback,
 	type UIMessage,
 } from "ai";
-import { getBillingConfig, requireEnv } from "../env.ts";
+import { requireEnv } from "../http.ts";
 import { saveChatTurn } from "../repositories/chatRepository.ts";
 import {
 	deductCoinsOrThrow,
 	extractStepCostUsd,
-	getUserCoinBalance,
+	getBillingConfig,
+	getUserUsage,
 } from "../services/billingService.ts";
 import {
 	deleteFilesFromR2,
-	extractFileIdFromUrl,
 	hydrateModelMessages,
+	type StoredFile,
 } from "../services/chatMediaService.ts";
-import type { ChatRow, FileRow } from "../types/chat.ts";
 import { createChatTools } from "./tools.ts";
 
 const AGENT_INSTRUCTIONS =
@@ -44,8 +42,7 @@ interface ActiveTurn {
 	requestId: string;
 	modelId: string;
 	title: string;
-	attachedFileIds: string[];
-	generatedFiles: FileRow[];
+	generatedFiles: StoredFile[];
 	costUsd: number;
 }
 
@@ -64,19 +61,12 @@ function deriveChatTitle(text: string): string {
 	return (firstLine || "New chat").slice(0, 48);
 }
 
-export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
-	override initialState: ChatRow | null = null;
+export class ChatAgent extends AIChatAgent<Env> {
 	private activeTurn: ActiveTurn | null = null;
 
 	private get identity(): { uid: string; chatId: string } {
 		const [uid, chatId] = this.name.split(":");
 		return { uid, chatId };
-	}
-
-	override validateStateChange(_nextState: ChatRow | null, source: Connection | "server"): void {
-		if (source !== "server") {
-			throw new Error("client state updates are not allowed");
-		}
 	}
 
 	async deductTurnCoins(payload: BillingPayload): Promise<void> {
@@ -94,31 +84,21 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 	): Promise<Response> {
 		const { uid, chatId } = this.identity;
 		const { model, reasoning } = (options?.body ?? {}) as {
-			model?: string;
+			model?: unknown;
 			reasoning?: Parameters<typeof streamText>[0]["reasoning"];
 		};
-		if (!model) {
+		if (typeof model !== "string" || !model.trim()) {
 			throw new Error("model is required");
 		}
 
 		const billingConfig = getBillingConfig(this.env);
 		const gatewayApiKey = requireEnv(this.env.AI_GATEWAY_API_KEY, "AI_GATEWAY_API_KEY");
-		const coinBalance = await getUserCoinBalance(billingConfig, uid);
+		const { balance: coinBalance } = await getUserUsage(billingConfig, uid);
 		if (coinBalance <= 0) {
 			throw new Error("insufficient credits");
 		}
 
 		const latestUserMessage = this.messages.findLast((message) => message.role === "user");
-
-		const attachedFileIds = [
-			...new Set(
-				(latestUserMessage?.parts ?? [])
-					.filter(isFileUIPart)
-					.map((part) => extractFileIdFromUrl(part.url))
-					.filter((id): id is string => id !== null),
-			),
-		];
-
 		const hydratedMessages = await hydrateModelMessages(this.messages, this.env.FILES_BUCKET, uid);
 
 		const availableBudgetUsd = coinBalance * billingConfig.usdPerCoin;
@@ -126,17 +106,14 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 			requestId: options?.requestId ?? crypto.randomUUID(),
 			modelId: model,
 			title: deriveChatTitle(latestUserMessage ? getMessageText(latestUserMessage) : ""),
-			attachedFileIds,
 			generatedFiles: [],
 			costUsd: 0,
 		};
 
 		const tools = createChatTools({
-			db: this.env.DB,
 			filesBucket: this.env.FILES_BUCKET,
 			uid,
-			chatId,
-			attachedFileIds: turn.attachedFileIds,
+			messages: this.messages,
 			generatedFiles: turn.generatedFiles,
 		});
 
@@ -217,19 +194,14 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 			(turn.generatedFiles.length > 0 ? "[file]" : "");
 
 		try {
-			const updatedChat = await saveChatTurn(this.env.DB, {
+			await saveChatTurn(this.env.DB, {
 				userId: uid,
 				chatId,
 				title: turn.title,
 				modelId: turn.modelId,
 				preview,
 				at: Date.now(),
-				attachedFileIds: turn.attachedFileIds,
-				generatedFiles: turn.generatedFiles,
 			});
-			if (updatedChat) {
-				this.setState(updatedChat);
-			}
 		} catch (error) {
 			console.error({
 				event: "chat_turn_save_failed",

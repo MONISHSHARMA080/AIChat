@@ -1,50 +1,99 @@
-import { tool } from "ai";
+import { getToolName, isFileUIPart, isToolUIPart, tool, type UIMessage } from "ai";
 import { z } from "zod";
-import { getChatFileById, getChatFilesMetadata } from "../repositories/chatRepository.ts";
 import {
+	extractFileIdFromUrl,
 	fileUrlForId,
 	isReadableTextMediaType,
+	isValidFileId,
 	MAX_FILE_BYTES,
 	MAX_READABLE_TEXT_CHARS,
+	r2KeyFor,
 	storeFileInR2,
+	type StoredFile,
 } from "../services/chatMediaService.ts";
-import type { FileRow } from "../types/chat.ts";
 
 const MAX_GENERATED_FILES_PER_TURN = 10;
 
+interface ChatFileSummary {
+	id: string;
+	name: string;
+	mimeType: string;
+	url: string;
+	size?: number;
+	createdAt?: number;
+}
+
+function collectChatFiles(
+	messages: readonly UIMessage[],
+	generatedFiles: readonly StoredFile[],
+): Map<string, ChatFileSummary> {
+	const filesById = new Map<string, ChatFileSummary>();
+
+	for (const message of messages) {
+		for (const part of message.parts) {
+			if (isFileUIPart(part)) {
+				const id = extractFileIdFromUrl(part.url);
+				if (id) {
+					filesById.set(id, {
+						id,
+						name: part.filename ?? id,
+						mimeType: part.mediaType,
+						url: part.url,
+					});
+				}
+				continue;
+			}
+			if (
+				isToolUIPart(part) &&
+				getToolName(part) === "createTextFile" &&
+				part.state === "output-available" &&
+				typeof part.output === "object" &&
+				part.output !== null &&
+				"created" in part.output &&
+				part.output.created === true
+			) {
+				const output = part.output as Partial<ChatFileSummary>;
+				if (typeof output.id === "string" && isValidFileId(output.id)) {
+					filesById.set(output.id, {
+						id: output.id,
+						name: output.name ?? output.id,
+						mimeType: output.mimeType ?? "text/plain",
+						size: output.size,
+						url: output.url ?? fileUrlForId(output.id),
+						createdAt: output.createdAt,
+					});
+				}
+			}
+		}
+	}
+
+	for (const file of generatedFiles) {
+		filesById.set(file.id, {
+			id: file.id,
+			name: file.name,
+			mimeType: file.mimeType,
+			size: file.size,
+			url: fileUrlForId(file.id),
+			createdAt: file.createdAt,
+		});
+	}
+
+	return filesById;
+}
+
 export function createChatTools(context: {
-	db: D1Database;
 	filesBucket: R2Bucket;
 	uid: string;
-	chatId: string;
-	attachedFileIds: readonly string[];
-	generatedFiles: FileRow[];
+	messages: readonly UIMessage[];
+	generatedFiles: StoredFile[];
 }) {
 	return {
 		listChatFiles: tool({
 			description: "List files uploaded or generated in this chat session.",
 			inputSchema: z.object({}),
 			execute: async () => {
-				const savedFiles = await getChatFilesMetadata(
-					context.db,
-					context.uid,
-					context.chatId,
-					context.attachedFileIds,
-				);
-				const filesById = new Map(
-					[...savedFiles, ...context.generatedFiles].map((file) => [
-						file.id,
-						{
-							id: file.id,
-							name: file.name,
-							mimeType: file.mimeType,
-							size: file.size,
-							url: fileUrlForId(file.id),
-							createdAt: file.createdAt,
-						},
-					]),
-				);
-				return { files: [...filesById.values()] };
+				const files = [...collectChatFiles(context.messages, context.generatedFiles).values()];
+				return { files };
 			},
 		}),
 
@@ -54,37 +103,40 @@ export function createChatTools(context: {
 				fileId: z.string().min(1),
 			}),
 			execute: async ({ fileId }) => {
-				const file =
-					context.generatedFiles.find((entry) => entry.id === fileId) ??
-					(await getChatFileById(context.db, context.uid, context.chatId, fileId));
-				if (!file) {
+				const summary = isValidFileId(fileId)
+					? collectChatFiles(context.messages, context.generatedFiles).get(fileId)
+					: undefined;
+				if (!summary) {
 					return { found: false, error: "file not found" };
 				}
-				if (!isReadableTextMediaType(file.mimeType)) {
-					return {
-						found: true,
-						id: file.id,
-						name: file.name,
-						mimeType: file.mimeType,
-						size: file.size,
-						error: "binary file cannot be decoded as UTF-8 text",
-					};
-				}
-				const object = await context.filesBucket.get(file.r2Key, {
+				const object = await context.filesBucket.get(r2KeyFor(context.uid, fileId), {
 					range: { offset: 0, length: MAX_READABLE_TEXT_CHARS * 4 },
 				});
 				if (!object) {
 					return { found: false, error: "file missing from storage" };
 				}
+				const mimeType = object.httpMetadata?.contentType ?? summary.mimeType;
+				const name = object.customMetadata?.name ?? summary.name;
+				if (!isReadableTextMediaType(mimeType)) {
+					await object.body.cancel();
+					return {
+						found: true,
+						id: summary.id,
+						name,
+						mimeType,
+						size: object.size,
+						error: "binary file cannot be decoded as UTF-8 text",
+					};
+				}
 				const decoded = await object.text();
 				const truncated =
-					decoded.length > MAX_READABLE_TEXT_CHARS || file.size > MAX_READABLE_TEXT_CHARS * 4;
+					decoded.length > MAX_READABLE_TEXT_CHARS || object.size > MAX_READABLE_TEXT_CHARS * 4;
 				return {
 					found: true,
-					id: file.id,
-					name: file.name,
-					mimeType: file.mimeType,
-					size: file.size,
+					id: summary.id,
+					name,
+					mimeType,
+					size: object.size,
 					truncated,
 					content:
 						decoded.length > MAX_READABLE_TEXT_CHARS
@@ -117,7 +169,6 @@ export function createChatTools(context: {
 				const generatedFile = await storeFileInR2({
 					filesBucket: context.filesBucket,
 					uid: context.uid,
-					chatId: context.chatId,
 					name,
 					mimeType,
 					fallbackMimeType: "text/plain",
@@ -131,6 +182,7 @@ export function createChatTools(context: {
 					mimeType: generatedFile.mimeType,
 					size: generatedFile.size,
 					url: fileUrlForId(generatedFile.id),
+					createdAt: generatedFile.createdAt,
 				};
 			},
 		}),

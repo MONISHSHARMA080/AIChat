@@ -1,34 +1,19 @@
-import { createRemoteJWKSet, errors, jwtVerify, type JWTPayload } from "jose";
-import { REQUEST_TIMEOUT_MS, requireEnv } from "../env.ts";
-import { AppError } from "../errors.ts";
-import type { AuthUser } from "../types/auth.ts";
+import { createRemoteJWKSet, errors, jwtVerify } from "jose";
+import { AppError, REQUEST_TIMEOUT_MS, requireEnv } from "../http.ts";
 
 const FIREBASE_JWKS_URL =
 	"https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
-const JWKS_REFRESH_COOLDOWN_MS = 60_000;
 const AUTH_CLOCK_SKEW_SECONDS = 60;
-
-interface FirebaseJwtPayload extends JWTPayload {
-	auth_time?: number;
-	email?: string;
-	email_verified?: boolean;
-	name?: string;
-	picture?: string;
-	phone_number?: string;
-	firebase?: {
-		sign_in_provider?: string;
-	};
-}
 
 const firebaseJwks = createRemoteJWKSet(new URL(FIREBASE_JWKS_URL), {
 	timeoutDuration: REQUEST_TIMEOUT_MS,
-	cooldownDuration: JWKS_REFRESH_COOLDOWN_MS,
+	cooldownDuration: 60_000,
 });
 
 function extractBearerToken(request: Request): string {
-	const authorizationHeader = request.headers.get("Authorization")?.trim() ?? "";
-	if (authorizationHeader.slice(0, 7).toLowerCase() === "bearer ") {
-		const token = authorizationHeader.slice(7).trim();
+	const header = request.headers.get("Authorization")?.trim() ?? "";
+	if (header.slice(0, 7).toLowerCase() === "bearer ") {
+		const token = header.slice(7).trim();
 		if (token) {
 			return token;
 		}
@@ -36,21 +21,35 @@ function extractBearerToken(request: Request): string {
 	throw new AppError("unauthenticated", "sign in required");
 }
 
-export async function authenticateRequest(request: Request, env: Env): Promise<AuthUser> {
-	const firebaseProjectId = requireEnv(env.FIREBASE_PROJECT_ID, "FIREBASE_PROJECT_ID");
+export async function authenticateRequest(request: Request, env: Env): Promise<string> {
+	const projectId = requireEnv(env.FIREBASE_PROJECT_ID, "FIREBASE_PROJECT_ID");
 	const token = extractBearerToken(request);
 
-	let payload: FirebaseJwtPayload;
 	try {
-		const verified = await jwtVerify<FirebaseJwtPayload>(token, firebaseJwks, {
+		const { payload } = await jwtVerify<{ auth_time?: unknown }>(token, firebaseJwks, {
 			algorithms: ["RS256"],
-			audience: firebaseProjectId,
-			issuer: `https://securetoken.google.com/${firebaseProjectId}`,
+			audience: projectId,
+			issuer: `https://securetoken.google.com/${projectId}`,
 			requiredClaims: ["exp", "iat", "sub", "auth_time"],
 			clockTolerance: AUTH_CLOCK_SKEW_SECONDS,
 		});
-		payload = verified.payload;
+
+		const maxTime = Math.floor(Date.now() / 1000) + AUTH_CLOCK_SKEW_SECONDS;
+		const uid = typeof payload.sub === "string" ? payload.sub : "";
+		if (
+			!uid ||
+			typeof payload.iat !== "number" ||
+			payload.iat > maxTime ||
+			typeof payload.auth_time !== "number" ||
+			payload.auth_time > maxTime
+		) {
+			throw new AppError("unauthenticated", "invalid auth token");
+		}
+		return uid;
 	} catch (error) {
+		if (error instanceof AppError) {
+			throw error;
+		}
 		const isJwksError =
 			!(error instanceof errors.JOSEError) ||
 			error instanceof errors.JWKSTimeout ||
@@ -68,31 +67,4 @@ export async function authenticateRequest(request: Request, env: Env): Promise<A
 		}
 		throw new AppError("unauthenticated", "invalid auth token");
 	}
-
-	const nowSeconds = Math.floor(Date.now() / 1000);
-	const uid = typeof payload.sub === "string" ? payload.sub : "";
-	if (!uid) {
-		throw new AppError("unauthenticated", "invalid auth token subject");
-	}
-	if (payload.iat === undefined || payload.iat > nowSeconds + AUTH_CLOCK_SKEW_SECONDS) {
-		throw new AppError("unauthenticated", "invalid auth token issue time");
-	}
-	if (
-		typeof payload.auth_time !== "number" ||
-		payload.auth_time > nowSeconds + AUTH_CLOCK_SKEW_SECONDS
-	) {
-		throw new AppError("unauthenticated", "invalid auth token authentication time");
-	}
-
-	const provider = payload.firebase?.sign_in_provider ?? "unknown";
-	return {
-		uid,
-		email: payload.email ?? null,
-		displayName: payload.name ?? null,
-		photoUrl: payload.picture ?? null,
-		phoneNumber: payload.phone_number ?? null,
-		provider,
-		emailVerified: payload.email_verified === true,
-		isAnonymous: provider === "anonymous",
-	};
 }

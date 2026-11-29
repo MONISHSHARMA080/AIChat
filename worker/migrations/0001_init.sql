@@ -1,20 +1,6 @@
-CREATE TABLE IF NOT EXISTS users (
-  uid TEXT PRIMARY KEY,
-  email TEXT,
-  display_name TEXT,
-  photo_url TEXT,
-  phone_number TEXT,
-  provider TEXT NOT NULL,
-  email_verified INTEGER NOT NULL DEFAULT 0,
-  is_anonymous INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  last_seen_at INTEGER NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS chats (
   id TEXT PRIMARY KEY,
-  userId TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+  userId TEXT NOT NULL,
   title TEXT NOT NULL,
   modelId TEXT NOT NULL,
   createdAt INTEGER NOT NULL,
@@ -23,16 +9,4 @@ CREATE TABLE IF NOT EXISTS chats (
   lastMessageAt INTEGER
 );
 
-CREATE TABLE IF NOT EXISTS files (
-  id TEXT PRIMARY KEY,
-  chatId TEXT REFERENCES chats(id) ON DELETE CASCADE,
-  userId TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  mimeType TEXT NOT NULL,
-  size INTEGER NOT NULL,
-  r2Key TEXT NOT NULL,
-  createdAt INTEGER NOT NULL
-);
-
 CREATE INDEX IF NOT EXISTS chats_user_id_updated_at_id ON chats (userId, updatedAt DESC, id DESC);
-CREATE INDEX IF NOT EXISTS files_chat_id_user_id_created_at ON files (chatId, userId, createdAt DESC);
