@@ -1,0 +1,111 @@
+complexity:
+  CyclomaticComplexMethod:
+    active: true
+    allowedComplexity: 16
+    ignoreAnnotated: ['Composable']
+  LongMethod:
+    active: false
+  LongParameterList:
+    active: true
+    ignoreDefaultParameters: true
+    ignoreDataClasses: true
+    ignoreAnnotated: ['Composable']
+  NestedBlockDepth:
+    active: true
+    allowedDepth: 4
+    ignoreAnnotated: ['Composable']
+  TooManyFunctions:
+    active: true
+    allowedFunctionsPerFile: 15
+    allowedFunctionsPerClass: 15
+    allowedFunctionsPerInterface: 15
+    allowedFunctionsPerObject: 15
+    excludes: ['**/ui/**/*Screen.kt', '**/ui/**/*Sheet.kt', '**/ui/theme/**', '**/test/**', '**/androidTest/**']
+
+exceptions:
+  SwallowedException:
+    active: true
+  TooGenericExceptionCaught:
+    active: false
+  TooGenericExceptionThrown:
+    active: true
+
+naming:
+  FunctionNaming:
+    active: true
+    ignoreAnnotated: ['Composable']
+
+style:
+  ForbiddenImport:
+    active: true
+    forbiddenImports:
+      - value: 'kotlin.text.Regex'
+        reason: 'Avoid regex per AGENTS.md.'
+      - value: 'java.util.regex.*'
+        reason: 'Avoid regex per AGENTS.md.'
+  ForbiddenMethodCall:
+    active: true
+    methods:
+      - value: 'kotlin.text.toRegex'
+        reason: 'Avoid regex per AGENTS.md.'
+      - value: 'kotlin.io.print'
+        reason: 'Use app logger instead of stdout.'
+      - value: 'kotlin.io.println'
+        reason: 'Use app logger instead of stdout.'
+  MagicNumber:
+    active: false
+  MaxLineLength:
+    active: false
+  ReturnCount:
+    active: false
+  UnusedImport:
+    active: true
+  UnusedParameter:
+    active: true
+  UnusedPrivateFunction:
+    active: true
+  UnusedPrivateProperty:
+    active: true
+
+ktlint:
+  active: true
+  code_style: 'intellij_idea'
+  indentStyle: 'tab'
+  autoCorrect: false
+  MaximumLineLength:
+    active: true
+    maxLineLength: 140
+  NoWildcardImports:
+    active: true
+
+Compose:
+  ComposableNaming:
+    active: true
+  ComposableParamOrder:
+    active: true
+  ContentEmitterReturningValues:
+    active: true
+  ModifierClickableOrder:
+    active: true
+  ModifierMissing:
+    active: true
+  ModifierNotUsedAtRoot:
+    active: true
+  ModifierReused:
+    active: true
+  ModifierWithoutDefault:
+    active: true
+  MultipleEmitters:
+    active: true
+  MutableStateAutoboxing:
+    active: true
+  RememberContentMissing:
+    active: true
+  RememberMissing:
+    active: true
+  UnstableCollections:
+    active: true
+  ViewModelForwarding:
+    active: true
+  ViewModelInjection:
+    active: true

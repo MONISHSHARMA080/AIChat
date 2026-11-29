@@ -15,5 +15,7 @@ I like ambitious ideas, simple systems, and software that feels obvious. Do not 
 * no regex and no slop code
 * use library capabilities instead of reinventing the wheel
 * use layered architecture
+* use tabs for indentation (enforced by `.editorconfig`, `config/detekt.yml`, and `worker/vite.config.ts`)
+* verify changes with `cd worker && npm run check` for backend and `./gradlew detekt lintDebug` for Android (ask before running Gradle commands)
 * see `Backend.md` when working on `worker/`
 * don't base backend decisions on the Android app — the Android app is a UI preview and will be updated to match the backend

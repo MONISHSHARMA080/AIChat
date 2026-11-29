@@ -8,6 +8,11 @@ export default defineConfig({
 		options: { typeAware: true, typeCheck: true },
 		rules: {
 			"typescript/no-deprecated": "error",
+			"typescript/no-floating-promises": "error",
+			"typescript/no-explicit-any": "error",
+			"no-unused-vars": "error",
+			"max-depth": ["error", 4],
+			complexity: ["error", 20],
 		},
 	},
 });

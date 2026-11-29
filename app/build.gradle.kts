@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
 	alias(libs.plugins.android.application)
@@ -7,6 +8,7 @@ plugins {
 	alias(libs.plugins.ksp)
 	alias(libs.plugins.hilt)
 	alias(libs.plugins.google.services)
+	alias(libs.plugins.detekt)
 }
 
 val localProperties = Properties()
@@ -67,6 +69,23 @@ android {
 		compose = true
 		buildConfig = true
 	}
+	lint {
+		abortOnError = true
+		checkDependencies = false
+		error += setOf("NewApi", "ObsoleteSdkInt", "UnusedResources")
+	}
+}
+
+detekt {
+	buildUponDefaultConfig.set(true)
+	config.setFrom(rootProject.file("config/detekt.yml"))
+	parallel.set(true)
+}
+
+tasks.withType<KotlinCompile>().configureEach {
+	compilerOptions {
+		freeCompilerArgs.add("-Xwarning-level=DEPRECATION:error")
+	}
 }
 
 dependencies {
@@ -111,6 +130,8 @@ dependencies {
 	implementation(libs.markdown.renderer)
 	implementation(libs.markdown.renderer.m3)
 	implementation(libs.markdown.renderer.coil3)
+	detektPlugins(libs.detekt.compose)
+	detektPlugins(libs.detekt.ktlint)
 	testImplementation(libs.junit)
 	testImplementation(libs.kotlinx.coroutines.test)
 	androidTestImplementation(platform(libs.androidx.compose.bom))
