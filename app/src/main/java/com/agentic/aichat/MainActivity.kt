@@ -1,13 +1,13 @@
 package com.agentic.aichat
 
-import android.os.Build
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import com.agentic.aichat.BuildConfig
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import com.agentic.aichat.ui.nav.AppNavDisplay
 import com.agentic.aichat.ui.theme.AIChatTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -15,25 +15,23 @@ import dagger.hilt.android.AndroidEntryPoint
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 	private val localNetworkRequest = registerForActivityResult(
-		androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+		ActivityResultContracts.RequestPermission(),
 	) {}
 
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
 		if (BuildConfig.DEBUG) {
 			if (
-				androidx.core.content.ContextCompat.checkSelfPermission(
+				ContextCompat.checkSelfPermission(
 					this,
-					android.Manifest.permission.ACCESS_LOCAL_NETWORK,
-				) != android.content.pm.PackageManager.PERMISSION_GRANTED
+					Manifest.permission.ACCESS_LOCAL_NETWORK,
+				) != PackageManager.PERMISSION_GRANTED
 			) {
-				localNetworkRequest.launch(android.Manifest.permission.ACCESS_LOCAL_NETWORK)
+				localNetworkRequest.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
 			}
 		}
 		enableEdgeToEdge()
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-			window.isNavigationBarContrastEnforced = false
-		}
+		window.isNavigationBarContrastEnforced = false
 		setContent {
 			AIChatTheme {
 				AppNavDisplay()

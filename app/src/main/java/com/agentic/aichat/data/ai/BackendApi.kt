@@ -1,7 +1,7 @@
 package com.agentic.aichat.data.ai
 
+import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.chat.ChatError
-import com.agentic.aichat.data.chat.Outcome
 import java.io.IOException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -57,7 +57,9 @@ private data class ApiErrorDetail(
 	val message: String? = null,
 )
 
-suspend inline fun <T> Json.backendCall(
+private val errorJson = Json { ignoreUnknownKeys = true }
+
+suspend inline fun <T> backendCall(
 	notFoundError: ChatError? = null,
 	call: () -> Response<T>,
 ): Outcome<T, ChatError> {
@@ -73,15 +75,15 @@ suspend inline fun <T> Json.backendCall(
 		if (response.code() == 404 && notFoundError != null) {
 			return Outcome.Err(notFoundError)
 		}
-		return Outcome.Err(parseBackendError(response.code(), errorBody, this))
+		return Outcome.Err(parseBackendError(response.code(), errorBody))
 	}
 	val body = response.body() ?: return Outcome.Err(ChatError.ServiceUnavailable)
 	return Outcome.Ok(body)
 }
 
-fun parseBackendError(status: Int, errorBody: String?, json: Json): ChatError {
+fun parseBackendError(status: Int, errorBody: String?): ChatError {
 	val detail = errorBody?.let {
-		runCatching { json.decodeFromString<ApiErrorResponse>(it).error }.getOrNull()
+		runCatching { errorJson.decodeFromString<ApiErrorResponse>(it).error }.getOrNull()
 	}
 	return when {
 		status == 401 || detail?.code == "unauthenticated" -> ChatError.Unauthorized

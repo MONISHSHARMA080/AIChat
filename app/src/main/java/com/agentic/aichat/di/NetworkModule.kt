@@ -2,8 +2,6 @@ package com.agentic.aichat.di
 
 import com.agentic.aichat.BuildConfig
 import com.agentic.aichat.data.ai.BackendApi
-import com.agentic.aichat.data.ai.ModelsRepository
-import com.agentic.aichat.data.ai.ModelsRepositoryImpl
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
 import dagger.Module
@@ -24,7 +22,11 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
 object NetworkModule {
 	@Provides
 	@Singleton
-	fun provideJson(): Json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+	fun provideJson(): Json = Json {
+		ignoreUnknownKeys = true
+		explicitNulls = false
+		coerceInputValues = true
+	}
 
 	@Provides
 	@Singleton
@@ -37,8 +39,8 @@ object NetworkModule {
 			.addInterceptor { chain ->
 				val token = firebaseAuth.currentUser?.let { user ->
 					try {
-						Tasks.await(user.getIdToken(false)).token
-					} catch (e: InterruptedException) {
+						Tasks.await(user.getIdToken(false), 15, TimeUnit.SECONDS).token
+					} catch (_: InterruptedException) {
 						Thread.currentThread().interrupt()
 						null
 					} catch (_: Exception) {
@@ -80,8 +82,4 @@ object NetworkModule {
 	@Singleton
 	fun provideBackendApi(retrofit: Retrofit): BackendApi =
 		retrofit.create(BackendApi::class.java)
-
-	@Provides
-	@Singleton
-	fun provideModelsRepository(impl: ModelsRepositoryImpl): ModelsRepository = impl
 }

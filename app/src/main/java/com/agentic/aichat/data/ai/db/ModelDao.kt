@@ -10,12 +10,8 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ModelDao {
-
 	@Query("SELECT * FROM models")
 	fun observeAll(): Flow<List<ModelDto>>
-
-	@Query("SELECT * FROM models ORDER BY name ASC")
-	suspend fun getAll(): List<ModelDto>
 
 	@Insert(onConflict = OnConflictStrategy.REPLACE)
 	suspend fun upsertAll(models: List<ModelDto>)

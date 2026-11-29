@@ -2,10 +2,10 @@ package com.agentic.aichat.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.billing.BillingRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,14 +32,10 @@ class SettingsViewModel @Inject constructor(
 	fun refreshBalance() {
 		_uiState.update { it.copy(isLoading = true, error = null) }
 		viewModelScope.launch {
-			billingRepository.getBalance()
-				.onSuccess { balance ->
-					_uiState.update { it.copy(balance = balance, isLoading = false) }
-				}
-				.onFailure { error ->
-					if (error is CancellationException) throw error
-					_uiState.update { it.copy(isLoading = false, error = "Could not load balance.") }
-				}
+			when (val result = billingRepository.getBalance()) {
+				is Outcome.Ok -> _uiState.update { it.copy(balance = result.value, isLoading = false) }
+				is Outcome.Err -> _uiState.update { it.copy(isLoading = false, error = "Could not load balance.") }
+			}
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package com.agentic.aichat.data.billing
 
 import android.app.Activity
+import com.agentic.aichat.data.Outcome
 import com.revenuecat.purchases.CustomerInfo
 import com.revenuecat.purchases.Offering
 import com.revenuecat.purchases.Offerings
@@ -16,12 +17,17 @@ import com.revenuecat.purchases.models.StoreTransaction
 import com.revenuecat.purchases.virtualcurrencies.VirtualCurrencies
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+
+sealed interface BillingError {
+	data object Cancelled : BillingError
+	data class Failed(val message: String) : BillingError
+}
 
 @Singleton
 class BillingRepository @Inject constructor() {
-	suspend fun getBalance(): Result<Int> {
+	suspend fun getBalance(): Outcome<Int, BillingError> {
 		Purchases.sharedInstance.invalidateVirtualCurrenciesCache()
 		return suspendCancellableCoroutine { continuation ->
 			Purchases.sharedInstance.getVirtualCurrencies(object : GetVirtualCurrenciesCallback {
@@ -30,25 +36,25 @@ class BillingRepository @Inject constructor() {
 						val coinBalance = virtualCurrencies.all["COIN"]?.balance
 							?: virtualCurrencies.all.values.firstOrNull()?.balance
 							?: 0
-						continuation.resume(Result.success(coinBalance))
+						continuation.resume(Outcome.Ok(coinBalance))
 					}
 				}
 
 				override fun onError(error: PurchasesError) {
-					if (continuation.isActive) continuation.resume(Result.failure(Exception(error.message)))
+					if (continuation.isActive) continuation.resume(Outcome.Err(BillingError.Failed(error.message)))
 				}
 			})
 		}
 	}
 
-	suspend fun getCurrentOffering(): Result<Offering?> = suspendCancellableCoroutine { continuation ->
+	suspend fun getCurrentOffering(): Outcome<Offering?, BillingError> = suspendCancellableCoroutine { continuation ->
 		Purchases.sharedInstance.getOfferings(object : ReceiveOfferingsCallback {
 			override fun onReceived(offerings: Offerings) {
-				if (continuation.isActive) continuation.resume(Result.success(offerings.current))
+				if (continuation.isActive) continuation.resume(Outcome.Ok(offerings.current))
 			}
 
 			override fun onError(error: PurchasesError) {
-				if (continuation.isActive) continuation.resume(Result.failure(Exception(error.message)))
+				if (continuation.isActive) continuation.resume(Outcome.Err(BillingError.Failed(error.message)))
 			}
 		})
 	}
@@ -56,27 +62,30 @@ class BillingRepository @Inject constructor() {
 	suspend fun purchase(
 		activity: Activity,
 		pkg: Package,
-	): Result<CustomerInfo> = suspendCancellableCoroutine { continuation ->
+	): Outcome<CustomerInfo, BillingError> = suspendCancellableCoroutine { continuation ->
 		val params = PurchaseParams.Builder(activity, pkg).build()
 		Purchases.sharedInstance.purchase(params, object : PurchaseCallback {
 			override fun onCompleted(storeTransaction: StoreTransaction, customerInfo: CustomerInfo) {
-				if (continuation.isActive) continuation.resume(Result.success(customerInfo))
+				if (continuation.isActive) continuation.resume(Outcome.Ok(customerInfo))
 			}
 
 			override fun onError(error: PurchasesError, userCancelled: Boolean) {
-				if (continuation.isActive) continuation.resume(Result.failure(Exception(error.message)))
+				if (continuation.isActive) {
+					val err = if (userCancelled) BillingError.Cancelled else BillingError.Failed(error.message)
+					continuation.resume(Outcome.Err(err))
+				}
 			}
 		})
 	}
 
-	suspend fun restore(): Result<CustomerInfo> = suspendCancellableCoroutine { continuation ->
+	suspend fun restore(): Outcome<CustomerInfo, BillingError> = suspendCancellableCoroutine { continuation ->
 		Purchases.sharedInstance.restorePurchases(object : ReceiveCustomerInfoCallback {
 			override fun onReceived(customerInfo: CustomerInfo) {
-				if (continuation.isActive) continuation.resume(Result.success(customerInfo))
+				if (continuation.isActive) continuation.resume(Outcome.Ok(customerInfo))
 			}
 
 			override fun onError(error: PurchasesError) {
-				if (continuation.isActive) continuation.resume(Result.failure(Exception(error.message)))
+				if (continuation.isActive) continuation.resume(Outcome.Err(BillingError.Failed(error.message)))
 			}
 		})
 	}

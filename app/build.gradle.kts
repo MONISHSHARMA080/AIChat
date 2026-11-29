@@ -20,7 +20,7 @@ fun buildConfigValue(localKey: String, envKey: String): String =
 val googleWebClientId: String = buildConfigValue("google.web.client.id", "GOOGLE_WEB_CLIENT_ID")
 val revenueCatPublicSdkKeyDebug: String = buildConfigValue("revenuecat.public.sdk.key", "REVENUECAT_PUBLIC_SDK_KEY")
 val revenueCatPublicSdkKeyRelease: String = System.getenv("REVENUECAT_PUBLIC_SDK_KEY") ?: ""
-fun normalizeBaseUrl(url: String): String = if (url.endsWith("/")) url else "$url/"
+fun normalizeBaseUrl(url: String): String = url.trim().let { if (it.endsWith("/")) it else "$it/" }
 val backendBaseUrlDebug: String = normalizeBaseUrl(
 	buildConfigValue("backend.base.url", "BACKEND_BASE_URL").ifBlank { "http://10.0.2.2:5173/" }
 )
