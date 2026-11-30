@@ -40,7 +40,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-// Vertical spring doubles as the list's item placement spec, so rows rise in step with the bubble.
 internal object FlightMotion {
 	const val DAMPING = 0.74f
 	const val STIFFNESS = 380f
@@ -56,7 +55,6 @@ private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
 	return t * t * (3f - 2f * t)
 }
 
-// boundsInRoot() clips against ancestors, so it misreports a fresh bubble that is still off-screen or behind the composer.
 internal fun LayoutCoordinates.rectInRoot(): Rect {
 	val p = positionInRoot()
 	return Rect(p.x, p.y, p.x + size.width, p.y + size.height)
@@ -114,8 +112,6 @@ internal fun SendFlightGhost(
 			}
 		}
 
-		// Hand off only once the target has stopped moving (list settled), so the
-		// swap to the real bubble is pixel-exact.
 		withTimeoutOrNull(900.milliseconds) {
 			var last = currentLiveTarget()
 			var stable = 0

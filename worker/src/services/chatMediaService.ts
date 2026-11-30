@@ -7,12 +7,8 @@ export const MAX_READABLE_TEXT_CHARS = 24_000;
 
 const FILE_URL_PREFIX = "/files/";
 
-function baseMimeType(mediaType: string): string {
-	return mediaType.split(";")[0].trim().toLowerCase();
-}
-
 export function isReadableTextMediaType(mediaType: string): boolean {
-	const normalized = baseMimeType(mediaType);
+	const normalized = mediaType.split(";")[0].trim().toLowerCase();
 	return (
 		normalized.startsWith("text/") ||
 		normalized === "application/json" ||

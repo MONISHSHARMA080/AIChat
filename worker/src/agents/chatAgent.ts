@@ -56,14 +56,6 @@ function getMessageText(message: UIMessage): string {
 		.join("");
 }
 
-function deriveChatTitle(text: string): string {
-	const firstLine = text
-		.split("\n")
-		.map((line) => line.trim())
-		.find((line) => line.length > 0);
-	return (firstLine || "New chat").slice(0, 48);
-}
-
 export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 	override initialState: ChatRow | null = null;
 	private activeTurn: ActiveTurn | null = null;
@@ -122,10 +114,15 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 		const hydratedMessages = await hydrateModelMessages(this.messages, this.env.FILES_BUCKET, uid);
 
 		const availableBudgetUsd = coinBalance * billingConfig.usdPerCoin;
+		const userText = latestUserMessage ? getMessageText(latestUserMessage) : "";
+		const firstLine = userText
+			.split("\n")
+			.map((line) => line.trim())
+			.find((line) => line.length > 0);
 		const turn: ActiveTurn = {
 			requestId: options?.requestId ?? crypto.randomUUID(),
 			modelId: model,
-			title: deriveChatTitle(latestUserMessage ? getMessageText(latestUserMessage) : ""),
+			title: (firstLine || "New chat").slice(0, 48),
 			attachedFileIds,
 			generatedFiles: [],
 			costUsd: 0,

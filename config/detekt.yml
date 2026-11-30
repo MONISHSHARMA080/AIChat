@@ -16,10 +16,10 @@ complexity:
     ignoreAnnotated: ['Composable']
   TooManyFunctions:
     active: true
-    allowedFunctionsPerFile: 15
-    allowedFunctionsPerClass: 15
-    allowedFunctionsPerInterface: 15
-    allowedFunctionsPerObject: 15
+    allowedFunctionsPerFile: 12
+    allowedFunctionsPerClass: 12
+    allowedFunctionsPerInterface: 12
+    allowedFunctionsPerObject: 12
     excludes: ['**/ui/**/*Screen.kt', '**/ui/**/*Sheet.kt', '**/ui/theme/**', '**/test/**', '**/androidTest/**']
 
 exceptions:
@@ -40,18 +40,22 @@ style:
     active: true
     forbiddenImports:
       - value: 'kotlin.text.Regex'
-        reason: 'Avoid regex per AGENTS.md.'
+        reason: 'Avoid regex. Use String methods (startsWith, substringBefore, all) or kotlinx.serialization instead.'
       - value: 'java.util.regex.*'
-        reason: 'Avoid regex per AGENTS.md.'
+        reason: 'Avoid regex. Use String methods (startsWith, substringBefore, all) or kotlinx.serialization instead.'
+      - value: 'kotlinx.coroutines.GlobalScope'
+        reason: 'Avoid GlobalScope. Use viewModelScope or a lifecycle-bound CoroutineScope instead.'
   ForbiddenMethodCall:
     active: true
     methods:
       - value: 'kotlin.text.toRegex'
-        reason: 'Avoid regex per AGENTS.md.'
+        reason: 'Avoid regex. Use String methods (startsWith, substringBefore, all) or kotlinx.serialization instead.'
       - value: 'kotlin.io.print'
-        reason: 'Use app logger instead of stdout.'
+        reason: 'Use com.agentic.aichat.util.log instead of stdout.'
       - value: 'kotlin.io.println'
-        reason: 'Use app logger instead of stdout.'
+        reason: 'Use com.agentic.aichat.util.log instead of stdout.'
+      - value: 'kotlinx.coroutines.runBlocking'
+        reason: 'Avoid runBlocking. Use suspend functions and structured concurrency instead.'
   MagicNumber:
     active: false
   MaxLineLength:

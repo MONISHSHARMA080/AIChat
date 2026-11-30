@@ -9,11 +9,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-// M3 Expressive typography. The scale defines the core text tiers used by the
-// app, plus *Emphasized* variants (M3 Expressive's emphasized style tier: same
-// size tier but heavier weight and tighter letter spacing). Remaining styles
-// for which no explicit TextStyle is supplied fall back to Material's
-// expressive token defaults.
 val Typography = Typography(
 	displayLarge = TextStyle(
 		fontFamily = FontFamily.Default,

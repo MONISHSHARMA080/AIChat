@@ -82,6 +82,183 @@ detekt {
 	parallel.set(true)
 }
 
+val checkCodeRules = tasks.register("checkCodeRules") {
+	inputs.files(fileTree("src/main/java") { include("**/*.kt") })
+		.withPropertyName("sourceFiles")
+		.withPathSensitivity(PathSensitivity.RELATIVE)
+	doLast {
+		fun isIdent(ch: Char): Boolean = ch.isLetterOrDigit() || ch == '_'
+
+		fun findCommentIndex(line: String, inBlockString: Boolean): Pair<Int, Boolean> {
+			var inStr = false
+			var inChar = false
+			var raw = inBlockString
+			var i = 0
+			val n = line.length
+			while (i < n) {
+				if (raw) {
+					if (i + 2 < n && line[i] == '"' && line[i + 1] == '"' && line[i + 2] == '"') {
+						raw = false
+						i += 3
+					} else {
+						i++
+					}
+					continue
+				}
+				val c = line[i]
+				when {
+					inStr -> {
+						if (c == '\\' && i + 1 < n) {
+							i += 2
+							continue
+						}
+						if (c == '"') inStr = false
+					}
+					inChar -> {
+						if (c == '\\' && i + 1 < n) {
+							i += 2
+							continue
+						}
+						if (c == '\'') inChar = false
+					}
+					else -> {
+						if (i + 2 < n && c == '"' && line[i + 1] == '"' && line[i + 2] == '"') {
+							raw = true
+							i += 3
+							continue
+						}
+						if (c == '"') {
+							inStr = true
+						} else if (c == '\'') {
+							inChar = true
+						} else if (c == '/' && i + 1 < n && (line[i + 1] == '/' || line[i + 1] == '*')) {
+							return i to raw
+						}
+					}
+				}
+				i++
+			}
+			return -1 to raw
+		}
+
+		fun countWord(text: String, word: String): Int {
+			var count = 0
+			var start = 0
+			val wlen = word.length
+			val n = text.length
+			while (true) {
+				val idx = text.indexOf(word, start)
+				if (idx == -1) break
+				val beforeOk = idx == 0 || !isIdent(text[idx - 1])
+				val afterOk = idx + wlen == n || !isIdent(text[idx + wlen])
+				if (beforeOk && afterOk) count++
+				start = idx + wlen
+			}
+			return count
+		}
+
+		val files = inputs.files.files.sortedBy { it.path }
+		val allTexts = files.associateWith { it.readText() }
+		val violations = mutableListOf<String>()
+
+		for ((file, text) in allTexts) {
+			val path = file.path.replace('\\', '/')
+			val lines = text.lines()
+			var inRawString = false
+			for (idx in lines.indices) {
+				val line = lines[idx]
+				val lineNo = idx + 1
+				val (commentCol, nextRaw) = findCommentIndex(line, inRawString)
+				inRawString = nextRaw
+				if (commentCol >= 0) {
+					violations += "$path:$lineNo: Comments are forbidden. Make the code self-explanatory or encode invariants in types or lint rules."
+				}
+				val trimmed = line.trim()
+				if ("/ui/" in path && trimmed.startsWith("import ")) {
+					val imp = trimmed.removePrefix("import ").trim()
+					val isInfraImport = imp.startsWith("retrofit2.") ||
+						imp.startsWith("okhttp3.") ||
+						imp.startsWith("androidx.room3.") ||
+						(imp.startsWith("com.agentic.aichat.data.") && (imp.endsWith("Dao") || imp.endsWith("Database")))
+					if (isInfraImport) {
+						violations += "$path:$lineNo: UI layer must not import '$imp'. Expose state and actions through a Repository and ViewModel instead."
+					}
+				}
+				if (("/data/" in path || "/ui/" in path) && trimmed.startsWith("throw ")) {
+					val prevNonBlank = (idx - 1 downTo 0).firstNotNullOfOrNull { j ->
+						lines[j].trim().takeIf { it.isNotEmpty() }
+					}.orEmpty()
+					if ("CancellationException" !in prevNonBlank) {
+						violations += "$path:$lineNo: Return Outcome.Err(...) or a sealed error value instead of throwing exceptions."
+					}
+				}
+				if (trimmed.startsWith("interface ") || trimmed.startsWith("internal interface ")) {
+					val prev3 = lines.subList(maxOf(0, idx - 3), idx).joinToString("\n")
+					val isRetrofit = listOf("@GET(", "@POST(", "@PUT(", "@DELETE(", "@PATCH(").any { it in text }
+					if ("@Dao" !in prev3 && !isRetrofit) {
+						val after = trimmed.substringAfter("interface ")
+						val name = after.takeWhile { isIdent(it) }
+						if (name.isNotEmpty()) {
+							val impls = allTexts.values.count { other ->
+								countWord(other, ": $name") > 0 || countWord(other, ", $name") > 0
+							}
+							if (impls < 2) {
+								violations += "$path:$lineNo: Remove single-implementation interface '$name'. Inject the concrete class directly until a second implementation exists."
+							}
+						}
+					}
+				}
+			}
+			val isUiScreen = path.endsWith("Screen.kt") || path.endsWith("Sheet.kt") || "/ui/theme/" in path
+			if (!isUiScreen) {
+				for (idx in lines.indices) {
+					val trimmed = lines[idx].trim()
+					if (!trimmed.startsWith("private fun ") && !trimmed.startsWith("private suspend fun ")) continue
+					val prev2 = lines.subList(maxOf(0, idx - 2), idx).joinToString("\n")
+					if ("@Composable" in prev2) continue
+					val paren = trimmed.indexOf('(')
+					if (paren == -1) continue
+					val rawName = trimmed.substring(0, paren).trim().substringAfterLast('.').substringAfterLast(' ')
+					val name = rawName.substringBefore('<')
+					if (name.isEmpty()) continue
+					var depth = 0
+					var sawBrace = false
+					var end = idx
+					for (j in idx until lines.size) {
+						for (ch in lines[j]) {
+							if (ch == '{') {
+								depth++
+								sawBrace = true
+							} else if (ch == '}') {
+								depth--
+							}
+						}
+						end = j
+						if (sawBrace && depth <= 0) break
+						val t = lines[j].trim()
+						if (!sawBrace && j > idx && (t.isEmpty() || t.startsWith("private ") || t.startsWith("fun ") || t.startsWith("override ") || t == "}")) {
+							end = j - 1
+							break
+						}
+					}
+					val span = end - idx + 1
+					if (span <= 8 && countWord(text, name) == 2) {
+						violations += "$path:${idx + 1}: Inline trivial single-use helper '$name' ($span lines). Abstract a function only when reused or isolating a complex flow (>8 lines)."
+					}
+				}
+			}
+		}
+
+		if (violations.isNotEmpty()) {
+			throw GradleException("Code rules failed:\n" + violations.joinToString("\n"))
+		}
+	}
+}
+
+tasks.named("detekt").configure {
+	dependsOn(checkCodeRules)
+}
+
 tasks.withType<KotlinCompile>().configureEach {
 	compilerOptions {
 		freeCompilerArgs.add("-Xwarning-level=DEPRECATION:error")

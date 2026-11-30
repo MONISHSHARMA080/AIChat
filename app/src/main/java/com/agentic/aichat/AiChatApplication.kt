@@ -21,7 +21,7 @@ class AiChatApplication : Application() {
 
 	override fun onCreate() {
 		super.onCreate()
-		if (isDebuggable()) {
+		if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
 			Purchases.logLevel = LogLevel.DEBUG
 		}
 		Purchases.configure(
@@ -55,9 +55,5 @@ class AiChatApplication : Application() {
 				log("RevenueCat login failed: ${error.message} and error:$error")
 			}
 		})
-	}
-
-	private fun isDebuggable(): Boolean {
-		return (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 	}
 }

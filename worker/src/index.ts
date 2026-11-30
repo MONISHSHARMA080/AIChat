@@ -20,14 +20,14 @@ function assertMethod(request: Request, method: string): void {
 	}
 }
 
-function normalizePathname(raw: string): string {
-	return raw.length > 1 && raw.endsWith("/") ? raw.slice(0, -1) : raw;
-}
-
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		try {
-			const pathname = normalizePathname(new URL(request.url).pathname);
+			const rawPathname = new URL(request.url).pathname;
+			const pathname =
+				rawPathname.length > 1 && rawPathname.endsWith("/")
+					? rawPathname.slice(0, -1)
+					: rawPathname;
 
 			if (pathname === "/health") {
 				assertMethod(request, "GET");
