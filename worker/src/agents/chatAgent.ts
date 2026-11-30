@@ -29,7 +29,7 @@ import {
 	extractFileIdFromUrl,
 	hydrateModelMessages,
 } from "../services/chatMediaService.ts";
-import type { ChatRow, FileRow } from "../types/chat.ts";
+import type { FileRow } from "../types/chat.ts";
 import { createChatTools } from "./tools.ts";
 
 const AGENT_INSTRUCTIONS =
@@ -64,8 +64,7 @@ function deriveChatTitle(text: string): string {
 	return (firstLine || "New chat").slice(0, 48);
 }
 
-export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
-	override initialState: ChatRow | null = null;
+export class ChatAgent extends AIChatAgent<Env> {
 	private activeTurn: ActiveTurn | null = null;
 
 	private get identity(): { uid: string; chatId: string } {
@@ -73,7 +72,7 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 		return { uid, chatId };
 	}
 
-	override validateStateChange(_nextState: ChatRow | null, source: Connection | "server"): void {
+	override validateStateChange(_nextState: unknown, source: Connection | "server"): void {
 		if (source !== "server") {
 			throw new Error("client state updates are not allowed");
 		}
@@ -217,7 +216,7 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 			(turn.generatedFiles.length > 0 ? "[file]" : "");
 
 		try {
-			const updatedChat = await saveChatTurn(this.env.DB, {
+			await saveChatTurn(this.env.DB, {
 				userId: uid,
 				chatId,
 				title: turn.title,
@@ -227,9 +226,6 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 				attachedFileIds: turn.attachedFileIds,
 				generatedFiles: turn.generatedFiles,
 			});
-			if (updatedChat) {
-				this.setState(updatedChat);
-			}
 		} catch (error) {
 			console.error({
 				event: "chat_turn_save_failed",
