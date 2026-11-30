@@ -18,7 +18,7 @@ class ModelsRepository @Inject constructor(
 	fun observeModels(): Flow<List<ModelDto>> = modelDao.observeAll()
 
 	suspend fun refreshModels(): Outcome<Unit, ChatError> = withContext(ioDispatcher) {
-		when (val result = backendCall { api.listModels() }) {
+		when (val result = api.listModels()) {
 			is Outcome.Err -> result
 			is Outcome.Ok -> {
 				modelDao.replaceAll(result.value.models)

@@ -10,8 +10,8 @@ import androidx.credentials.exceptions.NoCredentialException
 import com.agentic.aichat.BuildConfig
 import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.ai.BackendApi
-import com.agentic.aichat.data.ai.backendCall
 import com.agentic.aichat.data.chat.ChatError
+import com.agentic.aichat.util.log
 import com.google.android.gms.tasks.Tasks
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -74,12 +74,11 @@ class AuthRepository @Inject constructor(
 			} catch (error: CancellationException) {
 				throw error
 			} catch (error: Exception) {
+				log("firebase sign-in failed: $error")
 				GoogleSignInResult.Failed(error.message)
 			}
 		}
 	}
 
-	suspend fun syncUser(): Outcome<Unit, ChatError> = withContext(ioDispatcher) {
-		backendCall { api.syncUser() }
-	}
+	suspend fun syncUser(): Outcome<Unit, ChatError> = api.syncUser()
 }

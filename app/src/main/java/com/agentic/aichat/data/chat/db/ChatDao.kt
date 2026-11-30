@@ -4,6 +4,7 @@ import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
+import androidx.room3.Upsert
 import com.agentic.aichat.data.chat.db.entity.ChatEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -20,6 +21,9 @@ interface ChatDao {
 
 	@Insert(onConflict = OnConflictStrategy.ABORT)
 	suspend fun insert(chat: ChatEntity)
+
+	@Upsert
+	suspend fun upsertAll(chats: List<ChatEntity>)
 
 	@Query("UPDATE chats SET modelId = :modelId WHERE id = :chatId")
 	suspend fun updateModel(chatId: String, modelId: String)

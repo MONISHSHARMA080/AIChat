@@ -14,7 +14,6 @@ enum class MessageRole {
 
 enum class MessageStatus {
 	SENDING,
-	STREAMING,
 	DONE,
 	ERROR,
 }

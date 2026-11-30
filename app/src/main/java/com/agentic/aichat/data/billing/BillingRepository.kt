@@ -2,6 +2,8 @@ package com.agentic.aichat.data.billing
 
 import android.app.Activity
 import com.agentic.aichat.data.Outcome
+import com.agentic.aichat.data.ai.BackendApi
+import com.agentic.aichat.util.log
 import com.revenuecat.purchases.CustomerInfo
 import com.revenuecat.purchases.Offering
 import com.revenuecat.purchases.Offerings
@@ -26,8 +28,17 @@ sealed interface BillingError {
 }
 
 @Singleton
-class BillingRepository @Inject constructor() {
+class BillingRepository @Inject constructor(
+	private val api: BackendApi,
+) {
 	suspend fun getBalance(): Outcome<Int, BillingError> {
+		val remoteUsage = api.getUsage()
+		if (remoteUsage is Outcome.Ok && remoteUsage.value.synced) {
+			return Outcome.Ok(remoteUsage.value.balance)
+		}
+		if (remoteUsage is Outcome.Err) {
+			log("worker usage lookup failed, falling back to RevenueCat SDK: ${remoteUsage.error}")
+		}
 		Purchases.sharedInstance.invalidateVirtualCurrenciesCache()
 		return suspendCancellableCoroutine { continuation ->
 			Purchases.sharedInstance.getVirtualCurrencies(object : GetVirtualCurrenciesCallback {

@@ -112,7 +112,6 @@ import com.mikepenz.markdown.model.rememberMarkdownState
 
 private fun statusLabel(status: MessageStatus): String = when (status) {
 	MessageStatus.SENDING -> "Sending"
-	MessageStatus.STREAMING -> "Generating"
 	MessageStatus.ERROR -> "Not sent"
 	MessageStatus.DONE -> ""
 }

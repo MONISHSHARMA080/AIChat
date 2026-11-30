@@ -17,8 +17,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -34,6 +34,7 @@ class ChatViewModel @Inject constructor(
 
 	private val activeChatId = MutableStateFlow<String?>(null)
 	private var sendJob: Job? = null
+	private var syncMessagesJob: Job? = null
 	private var refreshModelsJob: Job? = null
 
 	init {
@@ -43,13 +44,13 @@ class ChatViewModel @Inject constructor(
 			}
 		}
 		viewModelScope.launch {
-			activeChatId.filterNotNull()
-				.flatMapLatest { chatRepository.observeChat(it) }
+			activeChatId
+				.flatMapLatest { id -> if (id == null) flowOf(null) else chatRepository.observeChat(id) }
 				.collect { chat -> _uiState.update { it.copy(chat = chat) } }
 		}
 		viewModelScope.launch {
-			activeChatId.filterNotNull()
-				.flatMapLatest { chatRepository.observeMessages(it) }
+			activeChatId
+				.flatMapLatest { id -> if (id == null) flowOf(emptyList()) else chatRepository.observeMessages(id) }
 				.collect { messages ->
 					_uiState.update { it.copy(messages = messages).withoutPersistedPendingTurn() }
 					for (message in messages) {
@@ -69,15 +70,28 @@ class ChatViewModel @Inject constructor(
 	fun openChat(chatId: String?) {
 		if (chatId == activeChatId.value) return
 		sendJob?.cancel()
+		syncMessagesJob?.cancel()
 		activeChatId.value = chatId
 		_uiState.update {
 			it.copy(
 				chat = null,
 				messages = emptyList(),
 				pendingTurn = null,
+				failedFiles = emptySet(),
 				errorMessage = null,
 				newChatModelId = if (chatId != null) null else it.newChatModelId,
 			)
+		}
+		if (chatId != null && authRepository.isSignedIn) {
+			syncMessagesJob = viewModelScope.launch {
+				val outcome = chatRepository.syncChatMessages(chatId)
+				if (outcome is Outcome.Err) {
+					log("syncChatMessages failed: ${outcome.error}")
+					if (outcome.error == ChatError.Unauthorized) {
+						_uiState.update { it.copy(isSignInVisible = true) }
+					}
+				}
+			}
 		}
 	}
 
@@ -167,11 +181,15 @@ class ChatViewModel @Inject constructor(
 		_uiState.update { it.copy(isLoadingModels = true, modelsErrorMessage = null) }
 		refreshModelsJob = viewModelScope.launch {
 			val outcome = modelsRepository.refreshModels()
-			_uiState.update {
-				it.copy(
-					isLoadingModels = false,
-					modelsErrorMessage = if (outcome is Outcome.Err) "Could not load models. Please try again." else null,
-				)
+			_uiState.update { state ->
+				when (outcome) {
+					is Outcome.Ok -> state.copy(isLoadingModels = false, modelsErrorMessage = null)
+					is Outcome.Err -> state.copy(
+						isLoadingModels = false,
+						modelsErrorMessage = "Could not load models. Please try again.",
+						isSignInVisible = state.isSignInVisible || outcome.error == ChatError.Unauthorized,
+					)
+				}
 			}
 		}
 	}

@@ -202,7 +202,7 @@ val checkCodeRules = tasks.register("checkCodeRules") {
 				val trimmed = line.trim()
 				if ("/ui/" in path && trimmed.startsWith("import ")) {
 					val imp = trimmed.removePrefix("import ").trim()
-					val isInfraImport = imp.startsWith("retrofit2.") ||
+					val isInfraImport = imp.startsWith("io.ktor.") ||
 						imp.startsWith("okhttp3.") ||
 						imp.startsWith("androidx.room3.") ||
 						(imp.startsWith("com.agentic.aichat.data.") && (imp.endsWith("Dao") || imp.endsWith("Database")))
@@ -336,10 +336,12 @@ dependencies {
 	implementation(libs.androidx.credentials)
 	implementation(libs.androidx.credentials.play.services)
 	implementation(libs.googleid)
-	implementation(libs.retrofit)
-	implementation(libs.retrofit.kotlinx.serialization.converter)
-	implementation(libs.okhttp)
-	implementation(libs.okhttp.logging.interceptor)
+	implementation(libs.ktor.client.core)
+	implementation(libs.ktor.client.okhttp)
+	implementation(libs.ktor.client.content.negotiation)
+	implementation(libs.ktor.serialization.kotlinx.json)
+	implementation(libs.ktor.client.websockets)
+	implementation(libs.ktor.client.logging)
 	implementation(libs.coil3.compose)
 	implementation(libs.coil3.network.okhttp)
 	implementation(libs.coil3.svg)
