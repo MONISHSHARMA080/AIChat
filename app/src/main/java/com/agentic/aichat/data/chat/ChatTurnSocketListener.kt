@@ -61,13 +61,7 @@ internal class ChatTurnSocketListener(
 
 	override fun onMessage(webSocket: WebSocket, text: String) {
 		if (turnResult.isCompleted) return
-		val frame = try {
-			json.decodeFromString<AgentFrame>(text)
-		} catch (_: SerializationException) {
-			return
-		} catch (_: IllegalArgumentException) {
-			return
-		}
+		val frame = decodeOrNull { json.decodeFromString<AgentFrame>(text) } ?: return
 		when (frame.type) {
 			"cf_agent_use_chat_response" -> handleResponseFrame(frame)
 
@@ -83,45 +77,23 @@ internal class ChatTurnSocketListener(
 			turnResult.complete(Outcome.Err(streamErrorToChatError(frame.body)))
 			return
 		}
-		val chunkBody = frame.body?.takeIf { it.isNotBlank() }
-		val chunk = if (chunkBody != null) {
-			try {
-				json.decodeFromString<StreamChunk>(chunkBody)
-			} catch (_: SerializationException) {
-				null
-			} catch (_: IllegalArgumentException) {
-				null
-			}
+		val chunk = if (!frame.body.isNullOrBlank()) {
+			decodeOrNull { json.decodeFromString<StreamChunk>(frame.body) }
 		} else {
 			null
 		}
 		when (chunk?.type) {
 			"start" -> assistantMessageId = chunk.messageId?.takeIf { it.isNotBlank() }
 
-			"text-delta" -> chunk.delta?.takeIf { it.isNotEmpty() }?.let { delta ->
-				replyBuilder.append(delta)
-				onEvent(SendMessageEvent.ReplyChunk(delta))
+			"text-delta" -> {
+				val delta = chunk.delta
+				if (!delta.isNullOrEmpty()) {
+					replyBuilder.append(delta)
+					onEvent(SendMessageEvent.ReplyChunk(delta))
+				}
 			}
 
-			"tool-output-available" -> {
-				val output = chunk.output as? JsonObject
-				val created = (output?.get("created") as? JsonPrimitive)?.booleanOrNull == true
-				val attachment = if (output != null && created) {
-					try {
-						json.decodeFromJsonElement<ChatAttachment>(output)
-					} catch (_: SerializationException) {
-						null
-					} catch (_: IllegalArgumentException) {
-						null
-					}
-				} else {
-					null
-				}
-				if (attachment?.remoteId != null && replyFiles.none { it.remoteId == attachment.remoteId }) {
-					replyFiles += attachment
-					onEvent(SendMessageEvent.ReplyFile(attachment))
-				}
-			}
+			"tool-output-available" -> handleToolOutput(chunk.output)
 
 			"error" -> {
 				turnResult.complete(Outcome.Err(streamErrorToChatError(chunk.errorText)))
@@ -134,6 +106,18 @@ internal class ChatTurnSocketListener(
 			} else {
 				streamDoneSignal.complete(Unit)
 			}
+		}
+	}
+
+	private fun handleToolOutput(output: JsonElement?) {
+		val obj = output as? JsonObject ?: return
+		val created = (obj["created"] as? JsonPrimitive)?.booleanOrNull == true
+		if (!created) return
+		val attachment = decodeOrNull { json.decodeFromJsonElement<ChatAttachment>(obj) } ?: return
+		val remoteId = attachment.remoteId ?: return
+		if (replyFiles.none { it.remoteId == remoteId }) {
+			replyFiles += attachment
+			onEvent(SendMessageEvent.ReplyFile(attachment))
 		}
 	}
 
@@ -164,6 +148,14 @@ internal class ChatTurnSocketListener(
 				),
 			)
 		}
+	}
+
+	private inline fun <reified T> decodeOrNull(decode: () -> T): T? = try {
+		decode()
+	} catch (_: SerializationException) {
+		null
+	} catch (_: IllegalArgumentException) {
+		null
 	}
 
 	private fun streamErrorToChatError(message: String?): ChatError = when {
