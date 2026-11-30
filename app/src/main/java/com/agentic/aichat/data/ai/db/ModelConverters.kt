@@ -5,7 +5,10 @@ import com.agentic.aichat.data.ai.PricingDto
 import kotlinx.serialization.json.Json
 
 class ModelConverters {
-	private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+	private val json = Json {
+		ignoreUnknownKeys = true
+		explicitNulls = false
+	}
 
 	@ColumnTypeConverter
 	fun fromReasoning(value: String): List<String> =

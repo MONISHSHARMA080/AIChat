@@ -5,7 +5,10 @@ import com.agentic.aichat.data.chat.db.entity.ChatAttachment
 import kotlinx.serialization.json.Json
 
 class ChatConverters {
-	private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+	private val json = Json {
+		ignoreUnknownKeys = true
+		explicitNulls = false
+	}
 
 	@ColumnTypeConverter
 	fun fromAttachments(value: String): List<ChatAttachment> =

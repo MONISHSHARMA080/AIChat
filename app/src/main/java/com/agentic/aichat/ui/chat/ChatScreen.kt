@@ -4,8 +4,8 @@ import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -21,22 +21,22 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -73,6 +73,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -94,21 +95,20 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import com.agentic.aichat.data.ai.ModelDto
 import com.agentic.aichat.data.chat.db.entity.ChatAttachment
 import com.agentic.aichat.data.chat.db.entity.MessageEntity
 import com.agentic.aichat.data.chat.db.entity.MessageRole
 import com.agentic.aichat.data.chat.db.entity.MessageStatus
-import coil3.compose.AsyncImage
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.agentic.aichat.data.ai.ModelDto
 import com.agentic.aichat.ui.theme.navIconButtonShapes
 import com.mikepenz.markdown.coil3.Coil3ImageTransformerImpl
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
 import com.mikepenz.markdown.model.rememberMarkdownState
-import java.util.UUID
 
 private fun statusLabel(status: MessageStatus): String = when (status) {
 	MessageStatus.SENDING -> "Sending"
@@ -119,27 +119,29 @@ private fun statusLabel(status: MessageStatus): String = when (status) {
 
 @Composable
 fun ChatScreen(
-		modifier: Modifier = Modifier,
-		chatId: String? = null,
-		onOpenChatList: () -> Unit = {},
-		onOpenPaywall: () -> Unit = {},
-		onOpenSignIn: () -> Unit = {},
-		viewModel: ChatViewModel = hiltViewModel(),
+	modifier: Modifier = Modifier,
+	chatId: String? = null,
+	onOpenChatList: () -> Unit = {},
+	onOpenPaywall: () -> Unit = {},
+	onOpenSignIn: () -> Unit = {},
+	viewModel: ChatViewModel = hiltViewModel(),
 ) {
 	val state by viewModel.uiState.collectAsStateWithLifecycle()
+	val currentOnOpenPaywall by rememberUpdatedState(onOpenPaywall)
+	val currentOnOpenSignIn by rememberUpdatedState(onOpenSignIn)
 	LaunchedEffect(chatId) {
 		viewModel.openChat(chatId)
 	}
 	LaunchedEffect(state.isPaywallVisible) {
 		if (state.isPaywallVisible) {
 			viewModel.dismissPaywall()
-			onOpenPaywall()
+			currentOnOpenPaywall()
 		}
 	}
 	LaunchedEffect(state.isSignInVisible) {
 		if (state.isSignInVisible) {
 			viewModel.dismissSignIn()
-			onOpenSignIn()
+			currentOnOpenSignIn()
 		}
 	}
 	ChatScreenContent(
@@ -158,15 +160,15 @@ fun ChatScreen(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ChatScreenContent(
-		state: ChatUiState,
-		onSendMessage: (SendRequest) -> Unit,
-		onRetryMessage: () -> Unit,
-		onRetryModels: () -> Unit,
-		onSelectModel: (String) -> Unit,
-		onClearError: () -> Unit,
-		onRetryFile: (ChatAttachment) -> Unit,
-		modifier: Modifier = Modifier,
-		onOpenChatList: () -> Unit = {},
+	state: ChatUiState,
+	onSendMessage: (SendRequest) -> Unit,
+	onRetryMessage: () -> Unit,
+	onRetryModels: () -> Unit,
+	onSelectModel: (String) -> Unit,
+	onClearError: () -> Unit,
+	onRetryFile: (ChatAttachment) -> Unit,
+	modifier: Modifier = Modifier,
+	onOpenChatList: () -> Unit = {},
 ) {
 	val scheme = MaterialTheme.colorScheme
 	val models = state.models
@@ -253,7 +255,10 @@ private fun ChatScreenContent(
 						start = LIST_SIDE_PADDING,
 						end = LIST_SIDE_PADDING,
 						top = 8.dp,
-						bottom = (if (composerHeightPx > 0f) with(density) { composerHeightPx.toDp() } else 84.dp) + 8.dp + with(density) { sendRevealBottomPx.toDp() } + 32.dp + with(density) { bottomInsetPx.toDp() },
+						bottom = with(density) {
+							val composerDp = if (composerHeightPx > 0f) composerHeightPx.toDp() else 84.dp
+							composerDp + 8.dp + sendRevealBottomPx.toDp() + 32.dp + bottomInsetPx.toDp()
+						},
 					),
 					verticalArrangement = Arrangement.spacedBy(2.dp),
 					userScrollEnabled = flights.isEmpty(),
@@ -462,7 +467,6 @@ private fun ChatScreenContent(
 	}
 }
 
-
 @Composable
 private fun RetryButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
 	Button(onClick = onClick, modifier = modifier) {
@@ -472,9 +476,9 @@ private fun RetryButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
 
 @Composable
 private fun ModelsStatePanel(
-		state: ChatUiState,
-		onRetry: () -> Unit,
-		modifier: Modifier = Modifier,
+	state: ChatUiState,
+	onRetry: () -> Unit,
+	modifier: Modifier = Modifier,
 ) {
 	Surface(
 		shape = RoundedCornerShape(24.dp),
@@ -508,18 +512,18 @@ private val LIST_SIDE_PADDING = 12.dp
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun MessageRow(
-		message: MessageEntity,
-		fileUris: Map<String, String> = emptyMap(),
-		loadingFiles: Set<String> = emptySet(),
-		failedFiles: Set<String> = emptySet(),
-		onRetryFile: (ChatAttachment) -> Unit = {},
-		modifier: Modifier = Modifier,
-		withImage: Boolean = false,
-		isHiddenForFlight: Boolean = false,
-		isNewAssistant: Boolean = false,
-		onAssistantSeen: () -> Unit = {},
-		onRetry: (() -> Unit)? = null,
-		onBubbleBoundsInRoot: (Rect) -> Unit = {},
+	message: MessageEntity,
+	modifier: Modifier = Modifier,
+	fileUris: Map<String, String> = emptyMap(),
+	loadingFiles: Set<String> = emptySet(),
+	failedFiles: Set<String> = emptySet(),
+	onRetryFile: (ChatAttachment) -> Unit = {},
+	withImage: Boolean = false,
+	isHiddenForFlight: Boolean = false,
+	isNewAssistant: Boolean = false,
+	onAssistantSeen: () -> Unit = {},
+	onRetry: (() -> Unit)? = null,
+	onBubbleBoundsInRoot: (Rect) -> Unit = {},
 ) {
 	when (message.role) {
 		MessageRole.USER -> UserMessage(
@@ -532,10 +536,11 @@ private fun MessageRow(
 		)
 		MessageRole.ASSISTANT -> {
 			var visible by remember(message.id) { mutableStateOf(!isNewAssistant) }
+			val currentOnAssistantSeen by rememberUpdatedState(onAssistantSeen)
 			LaunchedEffect(message.id) {
 				if (isNewAssistant) {
 					visible = true
-					onAssistantSeen()
+					currentOnAssistantSeen()
 				}
 			}
 			AnimatedVisibility(
@@ -568,12 +573,12 @@ private val assistantBubbleShape = RoundedCornerShape(
 
 @Composable
 private fun UserMessage(
-		message: MessageEntity,
-		withImage: Boolean,
-		modifier: Modifier = Modifier,
-		hidden: Boolean = false,
-		onRetry: (() -> Unit)? = null,
-		onBoundsInRoot: (Rect) -> Unit = {},
+	message: MessageEntity,
+	withImage: Boolean,
+	modifier: Modifier = Modifier,
+	hidden: Boolean = false,
+	onRetry: (() -> Unit)? = null,
+	onBoundsInRoot: (Rect) -> Unit = {},
 ) {
 	val scheme = MaterialTheme.colorScheme
 	Row(
@@ -623,11 +628,11 @@ private fun UserMessage(
 
 @Composable
 private fun AssistantMessage(
-		message: MessageEntity,
-		fileUris: Map<String, String>,
-		loadingFiles: Set<String>,
-		failedFiles: Set<String>,
-		onRetryFile: (ChatAttachment) -> Unit,
+	message: MessageEntity,
+	fileUris: Map<String, String>,
+	loadingFiles: Set<String>,
+	failedFiles: Set<String>,
+	onRetryFile: (ChatAttachment) -> Unit,
 ) {
 	if (message.content.isBlank() && message.attachments.isEmpty()) return
 	Column(horizontalAlignment = Alignment.Start) {
@@ -646,11 +651,11 @@ private fun AssistantMessage(
 
 @Composable
 private fun GeneratedFile(
-		attachment: ChatAttachment,
-		fileUris: Map<String, String>,
-		loadingFiles: Set<String>,
-		failedFiles: Set<String>,
-		onRetryFile: (ChatAttachment) -> Unit,
+	attachment: ChatAttachment,
+	fileUris: Map<String, String>,
+	loadingFiles: Set<String>,
+	failedFiles: Set<String>,
+	onRetryFile: (ChatAttachment) -> Unit,
 ) {
 	val remoteId = attachment.remoteId
 	val localUri = if (remoteId != null) fileUris[remoteId] else attachment.uri.ifEmpty { null }
@@ -677,29 +682,35 @@ private fun GeneratedFile(
 						Spacer(modifier = Modifier.height(6.dp))
 					}
 					Text(text = attachment.name, style = MaterialTheme.typography.labelMedium)
-				} else when {
-					isLoading -> {
-						Row(verticalAlignment = Alignment.CenterVertically) {
-							CircularProgressIndicator(modifier = Modifier.size(20.dp))
-							Spacer(modifier = Modifier.size(8.dp))
-							Text(text = attachment.name, style = MaterialTheme.typography.labelMedium)
-						}
-					}
-					isFailed -> {
-						Row(verticalAlignment = Alignment.CenterVertically) {
-							Text(text = "Couldn't load file", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-							TextButton(onClick = { onRetryFile(attachment) }) {
-								Text(text = "Retry")
+				} else {
+					when {
+						isLoading -> {
+							Row(verticalAlignment = Alignment.CenterVertically) {
+								CircularProgressIndicator(modifier = Modifier.size(20.dp))
+								Spacer(modifier = Modifier.size(8.dp))
+								Text(text = attachment.name, style = MaterialTheme.typography.labelMedium)
 							}
 						}
-					}
-					else -> Row(verticalAlignment = Alignment.CenterVertically) {
-						Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(24.dp))
-						Spacer(modifier = Modifier.size(8.dp))
-						Text(text = attachment.name, style = MaterialTheme.typography.labelMedium)
-						Spacer(modifier = Modifier.size(8.dp))
-						TextButton(onClick = { onRetryFile(attachment) }) {
-							Text(text = "Load")
+						isFailed -> {
+							Row(verticalAlignment = Alignment.CenterVertically) {
+								Text(
+									text = "Couldn't load file",
+									style = MaterialTheme.typography.labelMedium,
+									modifier = Modifier.weight(1f),
+								)
+								TextButton(onClick = { onRetryFile(attachment) }) {
+									Text(text = "Retry")
+								}
+							}
+						}
+						else -> Row(verticalAlignment = Alignment.CenterVertically) {
+							Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(24.dp))
+							Spacer(modifier = Modifier.size(8.dp))
+							Text(text = attachment.name, style = MaterialTheme.typography.labelMedium)
+							Spacer(modifier = Modifier.size(8.dp))
+							TextButton(onClick = { onRetryFile(attachment) }) {
+								Text(text = "Load")
+							}
 						}
 					}
 				}
@@ -747,12 +758,12 @@ private fun MarkdownBubble(markdown: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun SendErrorBanner(
-		text: String,
-		canRetry: Boolean,
-		onRetry: () -> Unit,
-		onDismiss: () -> Unit,
-		modifier: Modifier = Modifier,
-){
+	text: String,
+	canRetry: Boolean,
+	onRetry: () -> Unit,
+	onDismiss: () -> Unit,
+	modifier: Modifier = Modifier,
+) {
 	Surface(
 		shape = RoundedCornerShape(16.dp),
 		color = MaterialTheme.colorScheme.errorContainer,
@@ -809,17 +820,17 @@ internal fun ImagePlaceholder(modifier: Modifier = Modifier) {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ChatComposer(
-		draft: String,
-		onDraftChange: (String) -> Unit,
-		selectedModel: ModelDto,
-		effortLabel: String,
-		onModelClick: () -> Unit,
-		stagedImage: Boolean,
-		onStageImage: () -> Unit,
-		onClearImage: () -> Unit,
-		onSend: () -> Unit,
-		modifier: Modifier = Modifier,
-		onTextFieldBoundsInRoot: (Rect) -> Unit = {},
+	draft: String,
+	onDraftChange: (String) -> Unit,
+	selectedModel: ModelDto,
+	effortLabel: String,
+	onModelClick: () -> Unit,
+	stagedImage: Boolean,
+	onStageImage: () -> Unit,
+	onClearImage: () -> Unit,
+	onSend: () -> Unit,
+	modifier: Modifier = Modifier,
+	onTextFieldBoundsInRoot: (Rect) -> Unit = {},
 ) {
 	val scheme = MaterialTheme.colorScheme
 	val motion = MaterialTheme.motionScheme
@@ -968,9 +979,9 @@ private fun ChatComposer(
 			AnimatedVisibility(
 				visible = expanded,
 				enter = expandVertically(animationSpec = motion.slowSpatialSpec()) +
-						fadeIn(animationSpec = motion.defaultEffectsSpec()),
+					fadeIn(animationSpec = motion.defaultEffectsSpec()),
 				exit = shrinkVertically(animationSpec = motion.slowSpatialSpec()) +
-						fadeOut(animationSpec = motion.defaultEffectsSpec()),
+					fadeOut(animationSpec = motion.defaultEffectsSpec()),
 			) {
 				Row(
 					verticalAlignment = Alignment.CenterVertically,
@@ -990,10 +1001,10 @@ private fun ChatComposer(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ModelSelectorChip(
-		model: ModelDto,
-		effortLabel: String,
-		onClick: () -> Unit,
-		modifier: Modifier = Modifier,
+	model: ModelDto,
+	effortLabel: String,
+	onClick: () -> Unit,
+	modifier: Modifier = Modifier,
 ) {
 	val scheme = MaterialTheme.colorScheme
 	Surface(

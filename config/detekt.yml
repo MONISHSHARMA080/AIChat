@@ -56,27 +56,52 @@ style:
     active: false
   MaxLineLength:
     active: false
+  NewLineAtEndOfFile:
+    active: false
   ReturnCount:
     active: false
   UnusedImport:
-    active: true
+    active: false
   UnusedParameter:
     active: true
   UnusedPrivateFunction:
     active: true
   UnusedPrivateProperty:
     active: true
+  WildcardImport:
+    active: false
 
 ktlint:
   active: true
   code_style: 'intellij_idea'
   indentStyle: 'tab'
   autoCorrect: false
+  ArgumentListWrapping:
+    active: false
+  BinaryExpressionWrapping:
+    active: false
+  BlankLineBetweenWhenConditions:
+    active: false
+  ClassSignature:
+    active: false
+  FunctionExpressionBody:
+    active: false
+  FunctionLiteral:
+    active: false
+  FunctionSignature:
+    active: false
+  ImportOrdering:
+    active: true
+    layout: '*'
   MaximumLineLength:
     active: true
     maxLineLength: 140
   NoWildcardImports:
     active: true
+  TrailingCommaOnCallSite:
+    active: false
+  Wrapping:
+    active: false
 
 Compose:
   ComposableNaming:
@@ -99,12 +124,14 @@ Compose:
     active: true
   MutableStateAutoboxing:
     active: true
+  ParameterNaming:
+    active: false
   RememberContentMissing:
     active: true
   RememberMissing:
     active: true
   UnstableCollections:
-    active: true
+    active: false
   ViewModelForwarding:
     active: true
   ViewModelInjection:

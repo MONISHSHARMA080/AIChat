@@ -33,12 +33,12 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.time.Duration.Companion.milliseconds
 
 // Vertical spring doubles as the list's item placement spec, so rows rise in step with the bubble.
 internal object FlightMotion {
@@ -68,22 +68,23 @@ internal class ComposerBounds {
 }
 
 internal data class SendFlight(
-		val id: String,
-		val text: String,
-		val withImage: Boolean,
-		val origin: Rect,
-		val maxWidthPx: Float,
+	val id: String,
+	val text: String,
+	val withImage: Boolean,
+	val origin: Rect,
+	val maxWidthPx: Float,
 )
 
 @Composable
 internal fun SendFlightGhost(
-		flight: SendFlight,
-		liveTarget: () -> Rect?,
-		containerOrigin: () -> Offset,
-		onLanded: () -> Unit,
+	flight: SendFlight,
+	liveTarget: () -> Rect?,
+	containerOrigin: () -> Offset,
+	onLanded: () -> Unit,
 ) {
 	val scheme = MaterialTheme.colorScheme
 	val density = LocalDensity.current
+	val currentLiveTarget by rememberUpdatedState(liveTarget)
 	val currentOnLanded by rememberUpdatedState(onLanded)
 
 	val travelX = remember { Animatable(0f) }
@@ -91,7 +92,7 @@ internal fun SendFlightGhost(
 
 	LaunchedEffect(flight.id) {
 		val first = withTimeoutOrNull(300.milliseconds) {
-			snapshotFlow { liveTarget() }.filterNotNull().first()
+			snapshotFlow { currentLiveTarget() }.filterNotNull().first()
 		}
 		if (first == null) {
 			currentOnLanded()
@@ -116,11 +117,11 @@ internal fun SendFlightGhost(
 		// Hand off only once the target has stopped moving (list settled), so the
 		// swap to the real bubble is pixel-exact.
 		withTimeoutOrNull(900.milliseconds) {
-			var last = liveTarget()
+			var last = currentLiveTarget()
 			var stable = 0
 			while (stable < 3) {
 				withFrameNanos { }
-				val now = liveTarget()
+				val now = currentLiveTarget()
 				if (now == last) {
 					stable++
 				} else {

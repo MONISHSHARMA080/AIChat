@@ -1,14 +1,13 @@
 package com.agentic.aichat.data.chat.db
 
+import androidx.room3.ColumnTypeConverters
 import androidx.room3.Database
 import androidx.room3.RoomDatabase
 import com.agentic.aichat.data.ai.ModelDto
+import com.agentic.aichat.data.ai.db.ModelConverters
 import com.agentic.aichat.data.ai.db.ModelDao
 import com.agentic.aichat.data.chat.db.entity.ChatEntity
 import com.agentic.aichat.data.chat.db.entity.MessageEntity
-
-import androidx.room3.ColumnTypeConverters
-import com.agentic.aichat.data.ai.db.ModelConverters
 
 @Database(
 	entities = [ChatEntity::class, MessageEntity::class, ModelDto::class],

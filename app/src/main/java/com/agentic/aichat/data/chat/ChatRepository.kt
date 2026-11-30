@@ -185,72 +185,24 @@ class ChatRepository @Inject constructor(
 		reasoning: String?,
 		attachments: List<ChatAttachment> = emptyList(),
 	): Flow<SendMessageEvent> = channelFlow {
-		val uploadedAttachments = mutableListOf<ChatAttachment>()
-		for (attachment in attachments) {
-			val bytes = try {
-				context.contentResolver.openInputStream(attachment.uri.toUri())?.use {
-					it.readNBytes(MAX_FILE_BYTES + 1)
-				}
-			} catch (_: IOException) {
-				null
-			} catch (_: SecurityException) {
-				null
-			}
-			if (bytes == null || bytes.isEmpty()) {
-				send(SendMessageEvent.Failed(ChatError.AttachmentUnreadable(attachment.name)))
+		val uploadedAttachments = when (val uploadResult = uploadAttachments(attachments)) {
+			is Outcome.Err -> {
+				send(SendMessageEvent.Failed(uploadResult.error))
 				return@channelFlow
 			}
-			if (bytes.size > MAX_FILE_BYTES) {
-				send(SendMessageEvent.Failed(ChatError.Rejected("${attachment.name} exceeds 10 MB limit.")))
-				return@channelFlow
-			}
-			val part = MultipartBody.Part.createFormData(
-				name = "file",
-				filename = attachment.name,
-				body = bytes.toRequestBody(attachment.mimeType.toMediaTypeOrNull()),
-			)
-			val uploaded = when (val uploadResult = backendCall { api.uploadFile(part) }) {
-				is Outcome.Err -> {
-					send(SendMessageEvent.Failed(uploadResult.error))
-					return@channelFlow
-				}
-				is Outcome.Ok -> uploadResult.value
-			}
-			val remoteId = uploaded.remoteId
-			if (remoteId == null || uploaded.url == null) {
-				send(SendMessageEvent.Failed(ChatError.ServiceUnavailable))
-				return@channelFlow
-			}
-			val cachedFile = File(filesDir, remoteId)
-			writeAtomicFile(cachedFile) { temp -> temp.writeBytes(bytes) }
-			uploadedAttachments += uploaded.copy(
-				uri = if (cachedFile.exists()) cachedFile.toUri().toString() else attachment.uri,
-			)
+			is Outcome.Ok -> uploadResult.value
 		}
 
 		val requestId = UUID.randomUUID().toString()
 		val userMessageId = UUID.randomUUID().toString()
 		val userCreatedAt = System.currentTimeMillis()
-		val parts = buildList {
-			if (text.isNotEmpty()) add(WirePart(type = "text", text = text))
-			for (file in uploadedAttachments) {
-				add(WirePart(type = "file", mediaType = file.mimeType, filename = file.name, url = file.url))
-			}
-		}
-		val requestBody = json.encodeToString(
-			ChatRequestBody(
-				messages = listOf(WireUserMessage(id = userMessageId, role = "user", parts = parts)),
-				model = modelId,
-				trigger = "submit-message",
-				reasoning = reasoning,
-			),
-		)
-		val requestPayload = json.encodeToString(
-			AgentRequest(
-				type = "cf_agent_use_chat_request",
-				id = requestId,
-				init = AgentRequestInit(method = "POST", body = requestBody),
-			),
+		val requestPayload = buildRequestPayload(
+			requestId = requestId,
+			userMessageId = userMessageId,
+			text = text,
+			modelId = modelId,
+			reasoning = reasoning,
+			attachments = uploadedAttachments,
 		)
 
 		val replyBuilder = StringBuilder()
@@ -375,47 +327,134 @@ class ChatRepository @Inject constructor(
 				val assistantCreatedAt = maxOf(savedChat.lastMessageAt ?: savedChat.updatedAt, userCreatedAt + 1)
 				val preview = savedChat.lastMessageText
 					?: reply.take(PREVIEW_LENGTH).ifEmpty { if (replyFiles.isNotEmpty()) FILE_PREVIEW else "" }
-
-				withContext(NonCancellable) {
-					database.withWriteTransaction {
-						if (chatDao.getById(savedChat.id) == null) {
-							chatDao.insert(
-								savedChat.copy(
-									lastMessageText = preview,
-									lastMessageAt = assistantCreatedAt,
-								),
-							)
-						} else {
-							chatDao.updateLastMessage(savedChat.id, savedChat.modelId, preview, assistantCreatedAt)
-						}
-						messageDao.insert(
-							MessageEntity(
-								id = userMessageId,
-								chatId = savedChat.id,
-								role = MessageRole.USER,
-								content = text,
-								createdAt = userCreatedAt,
-								status = MessageStatus.DONE,
-								attachments = uploadedAttachments,
-							),
-						)
-						messageDao.insert(
-							MessageEntity(
-								id = assistantMessageId ?: UUID.randomUUID().toString(),
-								chatId = savedChat.id,
-								role = MessageRole.ASSISTANT,
-								content = reply,
-								createdAt = assistantCreatedAt,
-								status = MessageStatus.DONE,
-								attachments = replyFiles,
-							),
-						)
-					}
-				}
+				persistTurn(
+					savedChat = savedChat,
+					preview = preview,
+					userMessage = MessageEntity(
+						id = userMessageId,
+						chatId = savedChat.id,
+						role = MessageRole.USER,
+						content = text,
+						createdAt = userCreatedAt,
+						status = MessageStatus.DONE,
+						attachments = uploadedAttachments,
+					),
+					assistantMessage = MessageEntity(
+						id = assistantMessageId ?: UUID.randomUUID().toString(),
+						chatId = savedChat.id,
+						role = MessageRole.ASSISTANT,
+						content = reply,
+						createdAt = assistantCreatedAt,
+						status = MessageStatus.DONE,
+						attachments = replyFiles,
+					),
+				)
 				send(SendMessageEvent.Saved(chatId = savedChat.id, userMessageId = userMessageId))
 			}
 		}
 	}.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+
+	private suspend fun uploadAttachments(
+		attachments: List<ChatAttachment>,
+	): Outcome<List<ChatAttachment>, ChatError> {
+		val uploadedAttachments = mutableListOf<ChatAttachment>()
+		for (attachment in attachments) {
+			val bytes = try {
+				context.contentResolver.openInputStream(attachment.uri.toUri())?.use {
+					it.readNBytes(MAX_FILE_BYTES + 1)
+				}
+			} catch (_: IOException) {
+				null
+			} catch (_: SecurityException) {
+				null
+			}
+			if (bytes == null || bytes.isEmpty()) {
+				return Outcome.Err(ChatError.AttachmentUnreadable(attachment.name))
+			}
+			if (bytes.size > MAX_FILE_BYTES) {
+				return Outcome.Err(ChatError.Rejected("${attachment.name} exceeds 10 MB limit."))
+			}
+			val part = MultipartBody.Part.createFormData(
+				name = "file",
+				filename = attachment.name,
+				body = bytes.toRequestBody(attachment.mimeType.toMediaTypeOrNull()),
+			)
+			val uploaded = when (val uploadResult = backendCall { api.uploadFile(part) }) {
+				is Outcome.Err -> return uploadResult
+				is Outcome.Ok -> uploadResult.value
+			}
+			val remoteId = uploaded.remoteId
+			if (remoteId == null || uploaded.url == null) {
+				return Outcome.Err(ChatError.ServiceUnavailable)
+			}
+			val cachedFile = File(filesDir, remoteId)
+			writeAtomicFile(cachedFile) { temp -> temp.writeBytes(bytes) }
+			uploadedAttachments += uploaded.copy(
+				uri = if (cachedFile.exists()) cachedFile.toUri().toString() else attachment.uri,
+			)
+		}
+		return Outcome.Ok(uploadedAttachments)
+	}
+
+	private fun buildRequestPayload(
+		requestId: String,
+		userMessageId: String,
+		text: String,
+		modelId: String,
+		reasoning: String? = null,
+		attachments: List<ChatAttachment> = emptyList(),
+	): String {
+		val parts = buildList {
+			if (text.isNotEmpty()) add(WirePart(type = "text", text = text))
+			for (file in attachments) {
+				add(WirePart(type = "file", mediaType = file.mimeType, filename = file.name, url = file.url))
+			}
+		}
+		val requestBody = json.encodeToString(
+			ChatRequestBody(
+				messages = listOf(WireUserMessage(id = userMessageId, role = "user", parts = parts)),
+				model = modelId,
+				trigger = "submit-message",
+				reasoning = reasoning,
+			),
+		)
+		return json.encodeToString(
+			AgentRequest(
+				type = "cf_agent_use_chat_request",
+				id = requestId,
+				init = AgentRequestInit(method = "POST", body = requestBody),
+			),
+		)
+	}
+
+	private suspend fun persistTurn(
+		savedChat: ChatEntity,
+		preview: String,
+		userMessage: MessageEntity,
+		assistantMessage: MessageEntity,
+	) {
+		withContext(NonCancellable) {
+			database.withWriteTransaction {
+				if (chatDao.getById(savedChat.id) == null) {
+					chatDao.insert(
+						savedChat.copy(
+							lastMessageText = preview,
+							lastMessageAt = assistantMessage.createdAt,
+						),
+					)
+				} else {
+					chatDao.updateLastMessage(
+						savedChat.id,
+						savedChat.modelId,
+						preview,
+						assistantMessage.createdAt,
+					)
+				}
+				messageDao.insert(userMessage)
+				messageDao.insert(assistantMessage)
+			}
+		}
+	}
 
 	private fun writeAtomicFile(target: File, write: (File) -> Unit): Boolean {
 		val temp = File.createTempFile("${target.name}_", ".tmp", filesDir)

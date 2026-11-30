@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -52,10 +53,11 @@ fun SignInScreen(
 	val uiState by viewModel.uiState.collectAsState()
 	val snackBarHostState = remember { SnackbarHostState() }
 	val context = LocalContext.current
+	val currentOnSignInSuccess by rememberUpdatedState(onSignInSuccess)
 
 	LaunchedEffect(uiState) {
 		when (val state = uiState) {
-			SignInUiState.Success -> onSignInSuccess()
+			SignInUiState.Success -> currentOnSignInSuccess()
 			is SignInUiState.Error -> {
 				Log.d("AiChat", "error and it is state:${state.message}")
 				snackBarHostState.showSnackbar(state.message)
