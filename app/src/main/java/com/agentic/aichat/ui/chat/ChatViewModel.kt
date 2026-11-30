@@ -178,8 +178,11 @@ class ChatViewModel @Inject constructor(
 		}
 	}
 
-	fun resolveFile(attachment: ChatAttachment) {
+	fun resolveFile(attachment: ChatAttachment, retry: Boolean = false) {
 		val remoteId = attachment.remoteId ?: return
+		if (retry) {
+			_uiState.update { it.copy(failedFiles = it.failedFiles - remoteId) }
+		}
 		val state = _uiState.value
 		if (remoteId in state.fileUris || remoteId in state.loadingFiles || remoteId in state.failedFiles) return
 		_uiState.update { it.copy(loadingFiles = it.loadingFiles + remoteId) }
@@ -205,22 +208,12 @@ class ChatViewModel @Inject constructor(
 		}
 	}
 
-	fun retryFile(attachment: ChatAttachment) {
-		val remoteId = attachment.remoteId ?: return
-		_uiState.update { it.copy(failedFiles = it.failedFiles - remoteId) }
-		resolveFile(attachment)
-	}
-
 	fun dismissError() {
 		_uiState.update { it.copy(errorMessage = null) }
 	}
 
-	fun dismissPaywall() {
-		_uiState.update { it.copy(isPaywallVisible = false) }
-	}
-
-	fun dismissSignIn() {
-		_uiState.update { it.copy(isSignInVisible = false) }
+	fun dismissNavigationPrompt() {
+		_uiState.update { it.copy(isPaywallVisible = false, isSignInVisible = false) }
 	}
 }
 

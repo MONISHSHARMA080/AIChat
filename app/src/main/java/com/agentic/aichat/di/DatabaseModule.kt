@@ -12,10 +12,16 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 
 @Module
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
+	@Provides
+	@Singleton
+	fun provideIoDispatcher(): CoroutineDispatcher = Dispatchers.IO
+
 	@Provides
 	@Singleton
 	fun provideChatDatabase(

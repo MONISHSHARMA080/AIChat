@@ -105,21 +105,41 @@ const plugin = {
 			create(context) {
 				return {
 					Program(program) {
-						const candidates = program.body.filter(
-							(statement) => statement.type === "FunctionDeclaration" && statement.id?.name,
-						);
+						const candidates = [];
+						for (const statement of program.body) {
+							if (statement.type === "FunctionDeclaration" && statement.id?.name) {
+								candidates.push({
+									name: statement.id.name,
+									node: statement.id,
+									loc: statement.loc,
+								});
+							} else if (statement.type === "VariableDeclaration") {
+								for (const declarator of statement.declarations) {
+									const initType = declarator.init?.type;
+									if (
+										declarator.id?.type === "Identifier" &&
+										(initType === "ArrowFunctionExpression" || initType === "FunctionExpression")
+									) {
+										candidates.push({
+											name: declarator.id.name,
+											node: declarator.id,
+											loc: declarator.loc,
+										});
+									}
+								}
+							}
+						}
 						if (candidates.length === 0) return;
 						const counts = collectIdentifierUsages(
 							program,
-							candidates.map((fn) => fn.id.name),
+							candidates.map((entry) => entry.name),
 						);
-						for (const fn of candidates) {
-							const name = fn.id.name;
-							const lineCount = fn.loc.end.line - fn.loc.start.line + 1;
-							if (counts.get(name) === 1 && lineCount <= MAX_TRIVIAL_HELPER_LINES) {
+						for (const entry of candidates) {
+							const lineCount = entry.loc.end.line - entry.loc.start.line + 1;
+							if (counts.get(entry.name) === 1 && lineCount <= MAX_TRIVIAL_HELPER_LINES) {
 								context.report({
-									node: fn.id,
-									message: `Inline trivial single-use helper '${name}' (${lineCount} lines). Abstract a function only when reused or isolating a complex flow (>${MAX_TRIVIAL_HELPER_LINES} lines).`,
+									node: entry.node,
+									message: `Inline trivial single-use helper '${entry.name}' (${lineCount} lines). Abstract a function only when reused or isolating a complex flow (>${MAX_TRIVIAL_HELPER_LINES} lines).`,
 								});
 							}
 						}

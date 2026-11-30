@@ -17,7 +17,9 @@ import {
 	type GenerateTextOnEndCallback,
 	type UIMessage,
 } from "ai";
+import { z } from "zod";
 import { getBillingConfig, requireEnv } from "../env.ts";
+import { logEvent } from "../logger.ts";
 import { saveChatTurn } from "../repositories/chatRepository.ts";
 import {
 	deductCoinsOrThrow,
@@ -34,6 +36,14 @@ import { createChatTools } from "./tools.ts";
 
 const AGENT_INSTRUCTIONS =
 	"You are a concise, helpful AI assistant. You have tools to inspect chat files and create downloadable text files. Use tools only when they genuinely help answer the user's request.";
+
+const chatRequestBodySchema = z.object({
+	model: z.string().trim().min(1),
+	reasoning: z
+		.enum(["provider-default", "none", "minimal", "low", "medium", "high", "xhigh", "max"])
+		.nullish()
+		.transform((value) => value ?? undefined),
+});
 
 interface BillingPayload {
 	gatewayCostUsd: number;
@@ -84,14 +94,12 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 		_onFinish: GenerateTextOnEndCallback,
 		options?: OnChatMessageOptions,
 	): Promise<Response> {
-		const { uid, chatId } = this.identity;
-		const { model, reasoning } = (options?.body ?? {}) as {
-			model?: string;
-			reasoning?: Parameters<typeof streamText>[0]["reasoning"];
-		};
-		if (!model) {
+		const parsedBody = chatRequestBodySchema.safeParse(options?.body ?? {});
+		if (!parsedBody.success) {
 			throw new Error("model is required");
 		}
+		const { model, reasoning } = parsedBody.data;
+		const { uid, chatId } = this.identity;
 
 		const billingConfig = getBillingConfig(this.env);
 		const gatewayApiKey = requireEnv(this.env.AI_GATEWAY_API_KEY, "AI_GATEWAY_API_KEY");
@@ -101,7 +109,6 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 		}
 
 		const latestUserMessage = this.messages.findLast((message) => message.role === "user");
-
 		const attachedFileIds = [
 			...new Set(
 				(latestUserMessage?.parts ?? [])
@@ -111,9 +118,6 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 			),
 		];
 
-		const hydratedMessages = await hydrateModelMessages(this.messages, this.env.FILES_BUCKET, uid);
-
-		const availableBudgetUsd = coinBalance * billingConfig.usdPerCoin;
 		const userText = latestUserMessage ? getMessageText(latestUserMessage) : "";
 		const firstLine = userText
 			.split("\n")
@@ -128,15 +132,39 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 			costUsd: 0,
 		};
 
+		return this.streamTurnResponse({
+			uid,
+			chatId,
+			turn,
+			gatewayApiKey,
+			availableBudgetUsd: coinBalance * billingConfig.usdPerCoin,
+			reasoning,
+			abortSignal: options?.abortSignal,
+		});
+	}
+
+	private async streamTurnResponse(params: {
+		uid: string;
+		chatId: string;
+		turn: ActiveTurn;
+		gatewayApiKey: string;
+		availableBudgetUsd: number;
+		reasoning: z.infer<typeof chatRequestBodySchema>["reasoning"];
+		abortSignal?: AbortSignal;
+	}): Promise<Response> {
+		const hydratedMessages = await hydrateModelMessages(
+			this.messages,
+			this.env.FILES_BUCKET,
+			params.uid,
+		);
 		const tools = createChatTools({
 			db: this.env.DB,
 			filesBucket: this.env.FILES_BUCKET,
-			uid,
-			chatId,
-			attachedFileIds: turn.attachedFileIds,
-			generatedFiles: turn.generatedFiles,
+			uid: params.uid,
+			chatId: params.chatId,
+			attachedFileIds: params.turn.attachedFileIds,
+			generatedFiles: params.turn.generatedFiles,
 		});
-
 		const modelMessages = pruneMessages({
 			messages: await convertToModelMessages(hydratedMessages, { tools }),
 			reasoning: "before-last-message",
@@ -144,33 +172,32 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 		});
 
 		const result = streamText({
-			model: createGateway({ apiKey: gatewayApiKey })(model),
+			model: createGateway({ apiKey: params.gatewayApiKey })(params.turn.modelId),
 			instructions: `${AGENT_INSTRUCTIONS} Current UTC date: ${new Date().toISOString().slice(0, 10)}.`,
 			messages: modelMessages,
 			tools,
 			timeout: { totalMs: 300_000, stepMs: 120_000, chunkMs: 30_000 },
-			stopWhen: [isStepCount(6), () => turn.costUsd >= availableBudgetUsd],
-			reasoning,
-			abortSignal: options?.abortSignal,
+			stopWhen: [isStepCount(6), () => params.turn.costUsd >= params.availableBudgetUsd],
+			reasoning: params.reasoning,
+			abortSignal: params.abortSignal,
 			providerOptions: {
-				gateway: { user: uid, tags: ["chat", "agent"] },
+				gateway: { user: params.uid, tags: ["chat", "agent"] },
 			},
 			onStepEnd: (step) => {
-				turn.costUsd += extractStepCostUsd(step);
+				params.turn.costUsd += extractStepCostUsd(step);
 			},
 		});
 
-		this.activeTurn = turn;
+		this.activeTurn = params.turn;
 		return createUIMessageStreamResponse({
 			stream: toUIMessageStream({
 				stream: result.stream,
 				tools,
 				sendSources: true,
 				onError: (error) => {
-					console.error({
-						event: "chat_stream_error",
-						uid,
-						chatId,
+					logEvent("error", "chat_stream_error", {
+						uid: params.uid,
+						chatId: params.chatId,
 						error: error instanceof Error ? error.message : String(error),
 					});
 					return error instanceof Error ? error.message : "An error occurred.";
@@ -195,8 +222,7 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 					{ id: result.requestId, retry: { maxAttempts: 5, baseDelayMs: 500, maxDelayMs: 3000 } },
 				);
 			} catch (error) {
-				console.error({
-					event: "billing_queue_failed",
+				logEvent("error", "billing_queue_failed", {
 					uid,
 					chatId,
 					error: error instanceof Error ? error.message : String(error),
@@ -228,8 +254,7 @@ export class ChatAgent extends AIChatAgent<Env, ChatRow | null> {
 				this.setState(updatedChat);
 			}
 		} catch (error) {
-			console.error({
-				event: "chat_turn_save_failed",
+			logEvent("error", "chat_turn_save_failed", {
 				uid,
 				chatId,
 				error: error instanceof Error ? error.message : String(error),

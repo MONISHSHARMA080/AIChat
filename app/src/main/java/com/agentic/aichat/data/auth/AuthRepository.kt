@@ -21,7 +21,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 
 sealed interface GoogleSignInResult {
@@ -37,6 +37,7 @@ class AuthRepository @Inject constructor(
 	@ApplicationContext private val context: Context,
 	private val firebaseAuth: FirebaseAuth,
 	private val api: BackendApi,
+	private val ioDispatcher: CoroutineDispatcher,
 ) {
 	val isSignedIn: Boolean get() = firebaseAuth.currentUser != null
 
@@ -65,7 +66,7 @@ class AuthRepository @Inject constructor(
 			}
 		}
 
-		return withContext(Dispatchers.IO) {
+		return withContext(ioDispatcher) {
 			try {
 				val credential = GoogleAuthProvider.getCredential(idToken, null)
 				val user = Tasks.await(firebaseAuth.signInWithCredential(credential)).user
@@ -78,7 +79,7 @@ class AuthRepository @Inject constructor(
 		}
 	}
 
-	suspend fun syncUser(): Outcome<Unit, ChatError> = withContext(Dispatchers.IO) {
+	suspend fun syncUser(): Outcome<Unit, ChatError> = withContext(ioDispatcher) {
 		backendCall { api.syncUser() }
 	}
 }

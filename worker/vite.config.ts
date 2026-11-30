@@ -11,14 +11,28 @@ export default defineConfig({
 			"typescript/no-deprecated": "error",
 			"typescript/no-floating-promises": "error",
 			"typescript/no-explicit-any": "error",
+			"typescript/no-unsafe-type-assertion": "error",
+			"typescript/no-non-null-assertion": "error",
+			"typescript/no-misused-promises": "error",
+			"typescript/only-throw-error": "error",
+			"typescript/switch-exhaustiveness-check": "error",
 			"no-unused-vars": "error",
+			"no-console": "error",
+			"no-empty": "error",
 			"max-depth": ["error", 4],
+			"max-lines-per-function": ["error", { max: 80, skipBlankLines: true, skipComments: true }],
 			complexity: ["error", 20],
 			"aichat/no-comments": "error",
 			"aichat/no-regex": "error",
 			"aichat/no-trivial-single-use-helper": "error",
 		},
 		overrides: [
+			{
+				files: ["src/logger.ts"],
+				rules: {
+					"no-console": "off",
+				},
+			},
 			{
 				files: ["src/repositories/**/*.ts"],
 				rules: {
@@ -37,7 +51,7 @@ export default defineConfig({
 				},
 			},
 			{
-				files: ["src/services/**/*.ts"],
+				files: ["src/services/**/*.ts", "src/agents/**/*.ts", "src/middleware/**/*.ts"],
 				rules: {
 					"no-restricted-imports": [
 						"error",
@@ -45,7 +59,7 @@ export default defineConfig({
 							patterns: [
 								{
 									group: ["**/handlers/*"],
-									message: "Services must not import handlers. Keep HTTP routing in src/handlers/.",
+									message: "Do not import HTTP handlers outside src/index.ts.",
 								},
 							],
 						},

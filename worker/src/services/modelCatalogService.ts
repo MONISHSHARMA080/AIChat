@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { REQUEST_TIMEOUT_MS } from "../env.ts";
+import { logEvent } from "../logger.ts";
 import type { ModelPricing } from "../types/chat.ts";
 
 const VERCEL_AI_GATEWAY_MODELS_URL = "https://ai-gateway.vercel.sh/v1/models";
@@ -40,6 +41,18 @@ export interface ModelInfo {
 	logoUrl: string | null;
 }
 
+const cachedModelsSchema = z.array(
+	z.object({
+		id: z.string(),
+		name: z.string(),
+		description: z.string().nullable(),
+		pricing: z.object({ input: z.number(), output: z.number() }).nullable(),
+		reasoning: z.array(z.string()),
+		provider: z.string(),
+		logoUrl: z.string().nullable(),
+	}),
+);
+
 function parsePrice(value: string | number | null | undefined): number | null {
 	if (value === null || value === undefined || value === "") {
 		return null;
@@ -59,11 +72,13 @@ export async function fetchAvailableModels(options: {
 	try {
 		const cachedResponse = await caches.default.match(cacheKeyRequest);
 		if (cachedResponse) {
-			return (await cachedResponse.json()) as ModelInfo[];
+			const parsedCache = cachedModelsSchema.safeParse(await cachedResponse.json());
+			if (parsedCache.success) {
+				return parsedCache.data;
+			}
 		}
 	} catch (error) {
-		console.warn({
-			event: "model_catalog_cache_read_failed",
+		logEvent("warn", "model_catalog_cache_read_failed", {
 			error: error instanceof Error ? error.message : String(error),
 		});
 	}
@@ -118,8 +133,7 @@ export async function fetchAvailableModels(options: {
 				}),
 			)
 			.catch((error) => {
-				console.warn({
-					event: "model_catalog_cache_write_failed",
+				logEvent("warn", "model_catalog_cache_write_failed", {
 					error: error instanceof Error ? error.message : String(error),
 				});
 			}),

@@ -134,13 +134,13 @@ fun ChatScreen(
 	}
 	LaunchedEffect(state.isPaywallVisible) {
 		if (state.isPaywallVisible) {
-			viewModel.dismissPaywall()
+			viewModel.dismissNavigationPrompt()
 			currentOnOpenPaywall()
 		}
 	}
 	LaunchedEffect(state.isSignInVisible) {
 		if (state.isSignInVisible) {
-			viewModel.dismissSignIn()
+			viewModel.dismissNavigationPrompt()
 			currentOnOpenSignIn()
 		}
 	}
@@ -151,7 +151,7 @@ fun ChatScreen(
 		onRetryModels = viewModel::refreshModels,
 		onSelectModel = viewModel::selectModel,
 		onClearError = viewModel::dismissError,
-		onRetryFile = viewModel::retryFile,
+		onRetryFile = { viewModel.resolveFile(it, retry = true) },
 		modifier = modifier,
 		onOpenChatList = onOpenChatList,
 	)
@@ -268,7 +268,7 @@ private fun ChatScreenContent(
 						if ((turn.replyText.isNotEmpty() || turn.replyFiles.isNotEmpty()) && !turn.isFailed) {
 							item(key = "streaming-${turn.request.localKey}") {
 								Column {
-									if (turn.replyText.isNotEmpty()) StreamingBubble(text = turn.replyText)
+									if (turn.replyText.isNotEmpty()) MarkdownBubble(markdown = turn.replyText)
 									for (attachment in turn.replyFiles) {
 										GeneratedFile(
 											attachment = attachment,
@@ -717,11 +717,6 @@ private fun GeneratedFile(
 			}
 		}
 	}
-}
-
-@Composable
-private fun StreamingBubble(text: String, modifier: Modifier = Modifier) {
-	MarkdownBubble(markdown = text, modifier = modifier)
 }
 
 @Composable

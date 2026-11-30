@@ -30,6 +30,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.sin
@@ -47,8 +48,6 @@ internal object FlightMotion {
 	const val X_DAMPING = 1f
 	const val X_STIFFNESS = 240f
 }
-
-internal fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
 private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
 	val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
@@ -136,7 +135,7 @@ internal fun SendFlightGhost(
 		topStart = 24.dp,
 		topEnd = 24.dp,
 		bottomStart = 24.dp,
-		bottomEnd = lerpF(24f, 8f, tailT).dp,
+		bottomEnd = lerp(24f, 8f, tailT).dp,
 	)
 	val bubbleColor = lerp(scheme.surfaceContainerHigh, scheme.primaryContainer, colorT)
 	val contentColor = lerp(scheme.onSurface, scheme.onPrimaryContainer, colorT)
@@ -154,8 +153,8 @@ internal fun SendFlightGhost(
 				val target = liveTarget() ?: origin
 				val px = travelX.value
 				val py = travelY.value
-				val cx = lerpF(origin.center.x, target.center.x, px)
-				val cy = lerpF(origin.center.y, target.center.y, py)
+				val cx = lerp(origin.center.x, target.center.x, px)
+				val cy = lerp(origin.center.y, target.center.y, py)
 
 				val t = py.coerceIn(0f, 1f)
 				val pop = 1f + 0.05f * sin(PI.toFloat() * min(1f, t * 1.4f))
@@ -164,7 +163,7 @@ internal fun SendFlightGhost(
 				val base = if (flight.withImage && size.width > 0f && size.height > 0f) {
 					val startScale = min(origin.width / size.width, origin.height / size.height)
 						.coerceIn(0.5f, 1.1f)
-					lerpF(startScale, 1f, t)
+					lerp(startScale, 1f, t)
 				} else {
 					1f
 				}

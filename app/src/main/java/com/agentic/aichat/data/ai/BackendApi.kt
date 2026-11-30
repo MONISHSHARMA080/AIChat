@@ -63,7 +63,11 @@ suspend inline fun <T> backendCall(
 		return Outcome.Err(ChatError.ServiceUnavailable)
 	}
 	if (!response.isSuccessful) {
-		val errorBody = runCatching { response.errorBody()?.use { it.string() } }.getOrNull()
+		val errorBody = try {
+			response.errorBody()?.use { it.string() }
+		} catch (_: IOException) {
+			null
+		}
 		if (response.code() == 404 && notFoundError != null) {
 			return Outcome.Err(notFoundError)
 		}
@@ -75,7 +79,13 @@ suspend inline fun <T> backendCall(
 
 fun parseBackendError(status: Int, errorBody: String?): ChatError {
 	val detail = errorBody?.let {
-		runCatching { errorJson.decodeFromString<ApiErrorResponse>(it).error }.getOrNull()
+		try {
+			errorJson.decodeFromString<ApiErrorResponse>(it).error
+		} catch (_: SerializationException) {
+			null
+		} catch (_: IllegalArgumentException) {
+			null
+		}
 	}
 	return when {
 		status == 401 || detail?.code == "unauthenticated" -> ChatError.Unauthorized

@@ -13,7 +13,6 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.agentic.aichat.ui.chat.ChatScreen
 import com.agentic.aichat.ui.chatlist.ChatListScreen
-import com.agentic.aichat.ui.onboarding.OnboardingScreen
 import com.agentic.aichat.ui.paywall.PaywallScreen
 import com.agentic.aichat.ui.settings.SettingsScreen
 import com.agentic.aichat.ui.signin.SignInScreen
@@ -39,18 +38,6 @@ fun AppNavDisplay(
 			popTransitionSpec = { NavTransitions.pop() },
 			predictivePopTransitionSpec = { NavTransitions.pop() },
 			entryProvider = entryProvider {
-				entry<Onboarding> {
-					OnboardingScreen(
-						onFinished = { modelId, effort, goal ->
-							backStack.clear()
-							backStack.add(ChatDetail())
-						},
-						onSkip = {
-							backStack.clear()
-							backStack.add(ChatDetail())
-						},
-					)
-				}
 				entry<SignIn> {
 					SignInScreen(
 						onSignInSuccess = {

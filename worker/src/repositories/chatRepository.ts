@@ -172,7 +172,6 @@ export async function saveChatTurn(
 		);
 	}
 
-	const results = await db.batch(statements);
-	const chatRows = results[0]?.results as ChatRow[] | undefined;
-	return chatRows?.[0] ?? null;
+	const results = await db.batch<ChatRow>(statements);
+	return results[0]?.results?.[0] ?? null;
 }

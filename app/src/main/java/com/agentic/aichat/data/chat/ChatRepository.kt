@@ -9,7 +9,6 @@ import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.ai.BackendApi
 import com.agentic.aichat.data.ai.DownloadFileRequest
 import com.agentic.aichat.data.ai.backendCall
-import com.agentic.aichat.data.ai.parseBackendError
 import com.agentic.aichat.data.chat.db.ChatDao
 import com.agentic.aichat.data.chat.db.ChatDatabase
 import com.agentic.aichat.data.chat.db.MessageDao
@@ -26,7 +25,7 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -38,20 +37,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.decodeFromJsonElement
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 
 sealed interface SendMessageEvent {
 	data class ReplyChunk(val text: String) : SendMessageEvent
@@ -103,26 +94,6 @@ private data class CancelRequest(
 	val id: String,
 )
 
-@Serializable
-private data class AgentFrame(
-	val type: String,
-	val id: String? = null,
-	val body: String? = null,
-	val done: Boolean = false,
-	val error: Boolean = false,
-	val outcome: String? = null,
-	val state: ChatEntity? = null,
-)
-
-@Serializable
-private data class StreamChunk(
-	val type: String,
-	val messageId: String? = null,
-	val delta: String? = null,
-	val errorText: String? = null,
-	val output: JsonElement? = null,
-)
-
 @Singleton
 class ChatRepository @Inject constructor(
 	@ApplicationContext private val context: Context,
@@ -132,6 +103,7 @@ class ChatRepository @Inject constructor(
 	private val database: ChatDatabase,
 	private val chatDao: ChatDao,
 	private val messageDao: MessageDao,
+	private val ioDispatcher: CoroutineDispatcher,
 ) {
 	private val filesDir: File by lazy { File(context.filesDir, FILES_DIR_NAME).apply { mkdirs() } }
 
@@ -144,7 +116,7 @@ class ChatRepository @Inject constructor(
 	suspend fun updateChatModel(chatId: String, modelId: String) = chatDao.updateModel(chatId, modelId)
 
 	suspend fun resolveAttachment(attachment: ChatAttachment): Outcome<Uri, ChatError> =
-		withContext(Dispatchers.IO) {
+		withContext(ioDispatcher) {
 			val remoteId = attachment.remoteId
 			if (remoteId == null) {
 				if (attachment.uri.isEmpty()) {
@@ -197,113 +169,18 @@ class ChatRepository @Inject constructor(
 		val userMessageId = UUID.randomUUID().toString()
 		val userCreatedAt = System.currentTimeMillis()
 		val requestPayload = buildRequestPayload(
-			requestId = requestId,
-			userMessageId = userMessageId,
-			text = text,
-			modelId = modelId,
-			reasoning = reasoning,
-			attachments = uploadedAttachments,
+			requestId, userMessageId, text, modelId, reasoning, uploadedAttachments,
 		)
-
-		val replyBuilder = StringBuilder()
-		val replyFiles = mutableListOf<ChatAttachment>()
-		var assistantMessageId: String? = null
-		val streamDoneSignal = CompletableDeferred<Unit>()
 		val turnResult = CompletableDeferred<Outcome<ChatEntity, ChatError>>()
-
-		val wsUrl = BuildConfig.BACKEND_BASE_URL.toHttpUrl()
-			.newBuilder()
-			.addPathSegments("agents/chat-agent")
-			.build()
-		val wsRequest = Request.Builder()
-			.url(wsUrl)
-			.apply { if (chatId != null) header("X-Chat-Id", chatId) }
-			.build()
-
-		val webSocket = okHttpClient.newWebSocket(
-			wsRequest,
-			object : WebSocketListener() {
-				override fun onOpen(webSocket: WebSocket, response: Response) {
-					if (!webSocket.send(requestPayload)) {
-						turnResult.complete(Outcome.Err(ChatError.ServiceUnavailable))
-					}
-				}
-
-				override fun onMessage(webSocket: WebSocket, text: String) {
-					if (turnResult.isCompleted) return
-					val frame = runCatching { json.decodeFromString<AgentFrame>(text) }.getOrNull() ?: return
-					when (frame.type) {
-						"cf_agent_use_chat_response" -> {
-							if (frame.id != requestId) return
-							if (frame.error) {
-								turnResult.complete(Outcome.Err(streamErrorToChatError(frame.body)))
-								return
-							}
-							val chunk = frame.body?.takeIf { it.isNotBlank() }?.let {
-								runCatching { json.decodeFromString<StreamChunk>(it) }.getOrNull()
-							}
-							when (chunk?.type) {
-								"start" -> assistantMessageId = chunk.messageId?.takeIf { it.isNotBlank() }
-								"text-delta" -> chunk.delta?.takeIf { it.isNotEmpty() }?.let { delta ->
-									replyBuilder.append(delta)
-									trySend(SendMessageEvent.ReplyChunk(delta))
-								}
-								"tool-output-available" -> (chunk.output as? JsonObject)
-									?.takeIf { (it["created"] as? JsonPrimitive)?.booleanOrNull == true }
-									?.let { runCatching { json.decodeFromJsonElement<ChatAttachment>(it) }.getOrNull() }
-									?.takeIf { it.remoteId != null && replyFiles.none { existing -> existing.remoteId == it.remoteId } }
-									?.let { attachment ->
-										replyFiles += attachment
-										trySend(SendMessageEvent.ReplyFile(attachment))
-									}
-								"error" -> {
-									turnResult.complete(Outcome.Err(streamErrorToChatError(chunk.errorText)))
-									return
-								}
-							}
-							if (frame.done) {
-								if (frame.outcome == "aborted" || frame.outcome == "error") {
-									turnResult.complete(Outcome.Err(ChatError.ServiceUnavailable))
-								} else {
-									streamDoneSignal.complete(Unit)
-								}
-							}
-						}
-						"cf_agent_state" -> if (streamDoneSignal.isCompleted && frame.state != null) {
-							turnResult.complete(Outcome.Ok(frame.state))
-						}
-					}
-				}
-
-				override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-					log("chat websocket failed: ${t.message} status=${response?.code}")
-					val error = if (response != null) {
-						val errorBody = runCatching { response.body?.use { it.string() } }.getOrNull()
-						parseBackendError(response.code, errorBody)
-					} else {
-						ChatError.ServiceUnavailable
-					}
-					turnResult.complete(Outcome.Err(error))
-				}
-
-				override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-					webSocket.close(1000, null)
-				}
-
-				override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-					if (!turnResult.isCompleted) {
-						turnResult.complete(
-							Outcome.Err(
-								if (streamDoneSignal.isCompleted) ChatError.NotSaved else ChatError.ServiceUnavailable,
-							),
-						)
-					}
-				}
-			},
-		)
-
+		val wsUrl = BuildConfig.BACKEND_BASE_URL.toHttpUrl().newBuilder()
+			.addPathSegments("agents/chat-agent").build()
+		val wsRequest = Request.Builder().url(wsUrl).apply {
+			if (chatId != null) header("X-Chat-Id", chatId)
+		}.build()
+		val listener = ChatTurnSocketListener(requestId, requestPayload, json, turnResult) { trySend(it) }
+		val webSocket = okHttpClient.newWebSocket(wsRequest, listener)
 		val timeoutJob = launch {
-			streamDoneSignal.await()
+			listener.streamDoneSignal.await()
 			delay(SAVE_STATE_TIMEOUT_MS)
 			turnResult.complete(Outcome.Err(ChatError.NotSaved))
 		}
@@ -312,47 +189,36 @@ class ChatRepository @Inject constructor(
 		} finally {
 			timeoutJob.cancel()
 			if (!turnResult.isCompleted) {
-				webSocket.send(
-					json.encodeToString(CancelRequest(type = "cf_agent_chat_request_cancel", id = requestId)),
-				)
+				webSocket.send(json.encodeToString(CancelRequest("cf_agent_chat_request_cancel", requestId)))
 			}
 			webSocket.close(1000, null)
 		}
-
 		when (outcome) {
 			is Outcome.Err -> send(SendMessageEvent.Failed(outcome.error))
+
 			is Outcome.Ok -> {
 				val savedChat = outcome.value
-				val reply = replyBuilder.toString()
+				val reply = listener.replyBuilder.toString()
 				val assistantCreatedAt = maxOf(savedChat.lastMessageAt ?: savedChat.updatedAt, userCreatedAt + 1)
 				val preview = savedChat.lastMessageText
-					?: reply.take(PREVIEW_LENGTH).ifEmpty { if (replyFiles.isNotEmpty()) FILE_PREVIEW else "" }
+					?: reply.take(PREVIEW_LENGTH).ifEmpty { if (listener.replyFiles.isNotEmpty()) FILE_PREVIEW else "" }
 				persistTurn(
 					savedChat = savedChat,
 					preview = preview,
 					userMessage = MessageEntity(
-						id = userMessageId,
-						chatId = savedChat.id,
-						role = MessageRole.USER,
-						content = text,
-						createdAt = userCreatedAt,
-						status = MessageStatus.DONE,
-						attachments = uploadedAttachments,
+						userMessageId, savedChat.id, MessageRole.USER, text, userCreatedAt,
+						MessageStatus.DONE, uploadedAttachments,
 					),
 					assistantMessage = MessageEntity(
-						id = assistantMessageId ?: UUID.randomUUID().toString(),
-						chatId = savedChat.id,
-						role = MessageRole.ASSISTANT,
-						content = reply,
-						createdAt = assistantCreatedAt,
-						status = MessageStatus.DONE,
-						attachments = replyFiles,
+						listener.assistantMessageId ?: UUID.randomUUID().toString(),
+						savedChat.id, MessageRole.ASSISTANT, reply, assistantCreatedAt,
+						MessageStatus.DONE, listener.replyFiles.toList(),
 					),
 				)
 				send(SendMessageEvent.Saved(chatId = savedChat.id, userMessageId = userMessageId))
 			}
 		}
-	}.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+	}.buffer(Channel.UNLIMITED).flowOn(ioDispatcher)
 
 	private suspend fun uploadAttachments(
 		attachments: List<ChatAttachment>,
@@ -388,7 +254,9 @@ class ChatRepository @Inject constructor(
 				return Outcome.Err(ChatError.ServiceUnavailable)
 			}
 			val cachedFile = File(filesDir, remoteId)
-			writeAtomicFile(cachedFile) { temp -> temp.writeBytes(bytes) }
+			if (!writeAtomicFile(cachedFile) { temp -> temp.writeBytes(bytes) }) {
+				log("failed to cache uploaded attachment $remoteId")
+			}
 			uploadedAttachments += uploaded.copy(
 				uri = if (cachedFile.exists()) cachedFile.toUri().toString() else attachment.uri,
 			)
@@ -472,12 +340,6 @@ class ChatRepository @Inject constructor(
 		} finally {
 			if (temp.exists()) temp.delete()
 		}
-	}
-
-	private fun streamErrorToChatError(message: String?): ChatError = when {
-		message?.contains("insufficient credits", ignoreCase = true) == true -> ChatError.OutOfCredits
-		!message.isNullOrBlank() -> ChatError.Rejected(message)
-		else -> ChatError.ServiceUnavailable
 	}
 
 	private companion object {

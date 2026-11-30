@@ -80,8 +80,4 @@ class PaywallViewModel @Inject constructor(
 	fun consumePurchased() {
 		_uiState.update { it.copy(purchased = false) }
 	}
-
-	fun clearError() {
-		_uiState.update { it.copy(error = null) }
-	}
 }
