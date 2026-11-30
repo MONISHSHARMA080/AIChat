@@ -229,9 +229,9 @@ class ChatRepository @Inject constructor(
 					}
 				}
 
-				override fun onMessage(webSocket: WebSocket, rawMessage: String) {
+				override fun onMessage(webSocket: WebSocket, text: String) {
 					if (turnResult.isCompleted) return
-					val frame = runCatching { json.decodeFromString<AgentFrame>(rawMessage) }.getOrNull() ?: return
+					val frame = runCatching { json.decodeFromString<AgentFrame>(text) }.getOrNull() ?: return
 					when (frame.type) {
 						"cf_agent_use_chat_response" -> {
 							if (frame.id != requestId) return
