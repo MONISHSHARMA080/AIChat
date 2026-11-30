@@ -66,6 +66,14 @@ function getMessageText(message: UIMessage): string {
 		.join("");
 }
 
+function deriveChatTitle(text: string): string {
+	const firstLine = text
+		.split("\n")
+		.map((line) => line.trim())
+		.find((line) => line.length > 0);
+	return (firstLine || "New chat").slice(0, 48);
+}
+
 export class ChatAgent extends AIChatAgent<Env> {
 	private activeTurn: ActiveTurn | null = null;
 
