@@ -28,12 +28,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -171,7 +169,7 @@ class ChatRepository @Inject constructor(
 		val requestPayload = buildRequestPayload(
 			requestId, userMessageId, text, modelId, reasoning, uploadedAttachments,
 		)
-		val turnResult = CompletableDeferred<Outcome<ChatEntity, ChatError>>()
+		val turnResult = CompletableDeferred<Outcome<Unit, ChatError>>()
 		val wsUrl = BuildConfig.BACKEND_BASE_URL.toHttpUrl().newBuilder()
 			.addPathSegments("agents/chat-agent").build()
 		val wsRequest = Request.Builder().url(wsUrl).apply {
@@ -179,43 +177,43 @@ class ChatRepository @Inject constructor(
 		}.build()
 		val listener = ChatTurnSocketListener(requestId, requestPayload, json, turnResult) { trySend(it) }
 		val webSocket = okHttpClient.newWebSocket(wsRequest, listener)
-		val timeoutJob = launch {
-			listener.streamDoneSignal.await()
-			delay(SAVE_STATE_TIMEOUT_MS)
-			turnResult.complete(Outcome.Err(ChatError.NotSaved))
-		}
 		val outcome = try {
 			turnResult.await()
 		} finally {
-			timeoutJob.cancel()
 			if (!turnResult.isCompleted) {
 				webSocket.send(json.encodeToString(CancelRequest("cf_agent_chat_request_cancel", requestId)))
 			}
 			webSocket.close(1000, null)
 		}
-		when (outcome) {
-			is Outcome.Err -> send(SendMessageEvent.Failed(outcome.error))
+		val resolvedChatId = chatId ?: listener.resolvedChatId
+		when {
+			outcome is Outcome.Err -> send(SendMessageEvent.Failed(outcome.error))
 
-			is Outcome.Ok -> {
-				val savedChat = outcome.value
+			resolvedChatId == null -> send(SendMessageEvent.Failed(ChatError.ServiceUnavailable))
+
+			else -> {
 				val reply = listener.replyBuilder.toString()
-				val assistantCreatedAt = maxOf(savedChat.lastMessageAt ?: savedChat.updatedAt, userCreatedAt + 1)
-				val preview = savedChat.lastMessageText
-					?: reply.take(PREVIEW_LENGTH).ifEmpty { if (listener.replyFiles.isNotEmpty()) FILE_PREVIEW else "" }
+				val assistantCreatedAt = maxOf(System.currentTimeMillis(), userCreatedAt + 1)
+				val title = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+					?.take(TITLE_LENGTH) ?: NEW_CHAT_TITLE
+				val preview = reply.take(PREVIEW_LENGTH).ifEmpty { if (listener.replyFiles.isNotEmpty()) FILE_PREVIEW else "" }
+				val savedChat = ChatEntity(
+					resolvedChatId, title, modelId, assistantCreatedAt, assistantCreatedAt, preview, assistantCreatedAt,
+				)
 				persistTurn(
 					savedChat = savedChat,
 					preview = preview,
 					userMessage = MessageEntity(
-						userMessageId, savedChat.id, MessageRole.USER, text, userCreatedAt,
+						userMessageId, resolvedChatId, MessageRole.USER, text, userCreatedAt,
 						MessageStatus.DONE, uploadedAttachments,
 					),
 					assistantMessage = MessageEntity(
 						listener.assistantMessageId ?: UUID.randomUUID().toString(),
-						savedChat.id, MessageRole.ASSISTANT, reply, assistantCreatedAt,
+						resolvedChatId, MessageRole.ASSISTANT, reply, assistantCreatedAt,
 						MessageStatus.DONE, listener.replyFiles.toList(),
 					),
 				)
-				send(SendMessageEvent.Saved(chatId = savedChat.id, userMessageId = userMessageId))
+				send(SendMessageEvent.Saved(chatId = resolvedChatId, userMessageId = userMessageId))
 			}
 		}
 	}.buffer(Channel.UNLIMITED).flowOn(ioDispatcher)
@@ -344,10 +342,11 @@ class ChatRepository @Inject constructor(
 
 	private companion object {
 		const val FILES_DIR_NAME = "chat_files"
+		const val TITLE_LENGTH = 48
+		const val NEW_CHAT_TITLE = "New chat"
 		const val PREVIEW_LENGTH = 200
 		const val FILE_PREVIEW = "[file]"
 		const val MAX_ID_LENGTH = 64
 		const val MAX_FILE_BYTES = 10 * 1024 * 1024
-		const val SAVE_STATE_TIMEOUT_MS = 10_000L
 	}
 }

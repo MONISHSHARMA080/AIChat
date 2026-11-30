@@ -137,8 +137,6 @@ class ChatViewModel @Inject constructor(
 								ChatError.Unauthorized -> failedState.copy(isSignInVisible = true)
 								ChatError.ServiceUnavailable ->
 									failedState.copy(errorMessage = "Couldn't reach the chat service. Please try again.")
-								ChatError.NotSaved ->
-									failedState.copy(errorMessage = "Your reply couldn't be saved. Please try again.")
 								is ChatError.AttachmentUnreadable ->
 									failedState.copy(errorMessage = "Couldn't read ${chatError.name}.")
 								is ChatError.Rejected ->

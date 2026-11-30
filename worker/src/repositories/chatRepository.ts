@@ -4,7 +4,7 @@ const CHAT_COLUMNS =
 	"id, userId, title, modelId, createdAt, updatedAt, lastMessageText, lastMessageAt";
 const FILE_COLUMNS = "id, chatId, userId, name, mimeType, size, r2Key, createdAt";
 
-const UPSERT_CHAT_SQL = `INSERT INTO chats (${CHAT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET modelId = excluded.modelId, lastMessageText = excluded.lastMessageText, lastMessageAt = excluded.lastMessageAt, updatedAt = excluded.updatedAt WHERE chats.userId = excluded.userId RETURNING ${CHAT_COLUMNS}`;
+const UPSERT_CHAT_SQL = `INSERT INTO chats (${CHAT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET modelId = excluded.modelId, lastMessageText = excluded.lastMessageText, lastMessageAt = excluded.lastMessageAt, updatedAt = excluded.updatedAt WHERE chats.userId = excluded.userId`;
 const INSERT_FILE_SQL = `INSERT INTO files (${FILE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
 const ATTACH_FILE_SQL =
 	"UPDATE files SET chatId = ? WHERE id = ? AND userId = ? AND chatId IS NULL";
@@ -135,7 +135,7 @@ export async function saveChatTurn(
 		attachedFileIds: readonly string[];
 		generatedFiles: readonly FileRow[];
 	},
-): Promise<ChatRow | null> {
+): Promise<void> {
 	const statements: D1PreparedStatement[] = [
 		db
 			.prepare(UPSERT_CHAT_SQL)
@@ -172,6 +172,5 @@ export async function saveChatTurn(
 		);
 	}
 
-	const results = await db.batch<ChatRow>(statements);
-	return results[0]?.results?.[0] ?? null;
+	await db.batch(statements);
 }

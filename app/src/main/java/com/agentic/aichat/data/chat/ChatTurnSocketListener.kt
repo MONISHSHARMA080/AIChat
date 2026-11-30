@@ -3,7 +3,6 @@ package com.agentic.aichat.data.chat
 import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.ai.parseBackendError
 import com.agentic.aichat.data.chat.db.entity.ChatAttachment
-import com.agentic.aichat.data.chat.db.entity.ChatEntity
 import com.agentic.aichat.util.log
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
@@ -22,12 +21,12 @@ import okhttp3.WebSocketListener
 @Serializable
 private data class AgentFrame(
 	val type: String,
+	val name: String? = null,
 	val id: String? = null,
 	val body: String? = null,
 	val done: Boolean = false,
 	val error: Boolean = false,
 	val outcome: String? = null,
-	val state: ChatEntity? = null,
 )
 
 @Serializable
@@ -43,15 +42,17 @@ internal class ChatTurnSocketListener(
 	private val requestId: String,
 	private val requestPayload: String,
 	private val json: Json,
-	private val turnResult: CompletableDeferred<Outcome<ChatEntity, ChatError>>,
+	private val turnResult: CompletableDeferred<Outcome<Unit, ChatError>>,
 	private val onEvent: (SendMessageEvent) -> Unit,
 ) : WebSocketListener() {
-	val streamDoneSignal = CompletableDeferred<Unit>()
 	val replyBuilder = StringBuilder()
 	val replyFiles = mutableListOf<ChatAttachment>()
 
 	@Volatile
 	var assistantMessageId: String? = null
+
+	@Volatile
+	var resolvedChatId: String? = null
 
 	override fun onOpen(webSocket: WebSocket, response: Response) {
 		if (!webSocket.send(requestPayload)) {
@@ -63,11 +64,9 @@ internal class ChatTurnSocketListener(
 		if (turnResult.isCompleted) return
 		val frame = decodeOrNull { json.decodeFromString<AgentFrame>(text) } ?: return
 		when (frame.type) {
-			"cf_agent_use_chat_response" -> handleResponseFrame(frame)
+			"cf_agent_identity" -> resolvedChatId = frame.name?.substringAfter(':', "")?.ifBlank { null }
 
-			"cf_agent_state" -> if (streamDoneSignal.isCompleted && frame.state != null) {
-				turnResult.complete(Outcome.Ok(frame.state))
-			}
+			"cf_agent_use_chat_response" -> handleResponseFrame(frame)
 		}
 	}
 
@@ -104,7 +103,7 @@ internal class ChatTurnSocketListener(
 			if (frame.outcome == "aborted" || frame.outcome == "error") {
 				turnResult.complete(Outcome.Err(ChatError.ServiceUnavailable))
 			} else {
-				streamDoneSignal.complete(Unit)
+				turnResult.complete(Outcome.Ok(Unit))
 			}
 		}
 	}
@@ -142,11 +141,7 @@ internal class ChatTurnSocketListener(
 
 	override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
 		if (!turnResult.isCompleted) {
-			turnResult.complete(
-				Outcome.Err(
-					if (streamDoneSignal.isCompleted) ChatError.NotSaved else ChatError.ServiceUnavailable,
-				),
-			)
+			turnResult.complete(Outcome.Err(ChatError.ServiceUnavailable))
 		}
 	}
 
