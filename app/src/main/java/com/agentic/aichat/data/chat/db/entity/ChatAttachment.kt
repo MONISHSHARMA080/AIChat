@@ -10,4 +10,5 @@ data class ChatAttachment(
 	val mimeType: String,
 	@SerialName("id") val remoteId: String? = null,
 	val size: Long? = null,
+	val url: String? = null,
 )

@@ -2,6 +2,7 @@ package com.agentic.aichat.data.ai
 
 import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.chat.ChatError
+import com.agentic.aichat.data.chat.db.entity.ChatAttachment
 import java.io.IOException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -25,21 +26,12 @@ interface BackendApi {
 
 	@Multipart
 	@POST("files")
-	suspend fun uploadFile(@Part file: MultipartBody.Part): Response<UploadedFileDto>
+	suspend fun uploadFile(@Part file: MultipartBody.Part): Response<ChatAttachment>
 
 	@Streaming
 	@POST("files/download")
 	suspend fun downloadFile(@Body body: DownloadFileRequest): Response<ResponseBody>
 }
-
-@Serializable
-data class UploadedFileDto(
-	val id: String,
-	val name: String,
-	val mimeType: String,
-	val size: Long,
-	val url: String,
-)
 
 @Serializable
 data class DownloadFileRequest(

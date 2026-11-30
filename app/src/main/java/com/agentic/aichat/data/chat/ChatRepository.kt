@@ -8,7 +8,6 @@ import com.agentic.aichat.BuildConfig
 import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.ai.BackendApi
 import com.agentic.aichat.data.ai.DownloadFileRequest
-import com.agentic.aichat.data.ai.UploadedFileDto
 import com.agentic.aichat.data.ai.backendCall
 import com.agentic.aichat.data.ai.parseBackendError
 import com.agentic.aichat.data.chat.db.ChatDao
@@ -41,6 +40,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -110,7 +111,7 @@ private data class AgentFrame(
 	val done: Boolean = false,
 	val error: Boolean = false,
 	val outcome: String? = null,
-	val state: ChatStateDto? = null,
+	val state: ChatEntity? = null,
 )
 
 @Serializable
@@ -120,26 +121,6 @@ private data class StreamChunk(
 	val delta: String? = null,
 	val errorText: String? = null,
 	val output: JsonElement? = null,
-)
-
-@Serializable
-private data class ToolFileOutput(
-	val created: Boolean = false,
-	val id: String? = null,
-	val name: String? = null,
-	val mimeType: String? = null,
-	val size: Long? = null,
-)
-
-@Serializable
-private data class ChatStateDto(
-	val id: String,
-	val title: String,
-	val modelId: String,
-	val createdAt: Long,
-	val updatedAt: Long,
-	val lastMessageText: String? = null,
-	val lastMessageAt: Long? = null,
 )
 
 @Singleton
@@ -204,8 +185,7 @@ class ChatRepository @Inject constructor(
 		reasoning: String?,
 		attachments: List<ChatAttachment> = emptyList(),
 	): Flow<SendMessageEvent> = channelFlow {
-		val uploadedFiles = mutableListOf<UploadedFileDto>()
-		val persistedAttachments = mutableListOf<ChatAttachment>()
+		val uploadedAttachments = mutableListOf<ChatAttachment>()
 		for (attachment in attachments) {
 			val bytes = try {
 				context.contentResolver.openInputStream(attachment.uri.toUri())?.use {
@@ -236,13 +216,15 @@ class ChatRepository @Inject constructor(
 				}
 				is Outcome.Ok -> uploadResult.value
 			}
-			val cachedFile = File(filesDir, uploaded.id)
+			val remoteId = uploaded.remoteId
+			if (remoteId == null || uploaded.url == null) {
+				send(SendMessageEvent.Failed(ChatError.ServiceUnavailable))
+				return@channelFlow
+			}
+			val cachedFile = File(filesDir, remoteId)
 			writeAtomicFile(cachedFile) { temp -> temp.writeBytes(bytes) }
-			uploadedFiles += uploaded
-			persistedAttachments += attachment.copy(
+			uploadedAttachments += uploaded.copy(
 				uri = if (cachedFile.exists()) cachedFile.toUri().toString() else attachment.uri,
-				remoteId = uploaded.id,
-				size = uploaded.size,
 			)
 		}
 
@@ -251,7 +233,7 @@ class ChatRepository @Inject constructor(
 		val userCreatedAt = System.currentTimeMillis()
 		val parts = buildList {
 			if (text.isNotEmpty()) add(WirePart(type = "text", text = text))
-			for (file in uploadedFiles) {
+			for (file in uploadedAttachments) {
 				add(WirePart(type = "file", mediaType = file.mimeType, filename = file.name, url = file.url))
 			}
 		}
@@ -275,7 +257,7 @@ class ChatRepository @Inject constructor(
 		val replyFiles = mutableListOf<ChatAttachment>()
 		var assistantMessageId: String? = null
 		val streamDoneSignal = CompletableDeferred<Unit>()
-		val turnResult = CompletableDeferred<Outcome<ChatStateDto, ChatError>>()
+		val turnResult = CompletableDeferred<Outcome<ChatEntity, ChatError>>()
 
 		val wsUrl = BuildConfig.BACKEND_BASE_URL.toHttpUrl()
 			.newBuilder()
@@ -315,22 +297,12 @@ class ChatRepository @Inject constructor(
 									trySend(SendMessageEvent.ReplyChunk(delta))
 								}
 								"tool-output-available" -> (chunk.output as? JsonObject)
-									?.let { runCatching { json.decodeFromJsonElement<ToolFileOutput>(it) }.getOrNull() }
-									?.takeIf { it.created }
-									?.let { out ->
-										val id = out.id ?: return@let
-										val name = out.name ?: return@let
-										val mimeType = out.mimeType ?: return@let
-										if (replyFiles.none { it.remoteId == id }) {
-											val attachment = ChatAttachment(
-												name = name,
-												mimeType = mimeType,
-												remoteId = id,
-												size = out.size,
-											)
-											replyFiles += attachment
-											trySend(SendMessageEvent.ReplyFile(attachment))
-										}
+									?.takeIf { (it["created"] as? JsonPrimitive)?.booleanOrNull == true }
+									?.let { runCatching { json.decodeFromJsonElement<ChatAttachment>(it) }.getOrNull() }
+									?.takeIf { it.remoteId != null && replyFiles.none { existing -> existing.remoteId == it.remoteId } }
+									?.let { attachment ->
+										replyFiles += attachment
+										trySend(SendMessageEvent.ReplyFile(attachment))
 									}
 								"error" -> {
 									turnResult.complete(Outcome.Err(streamErrorToChatError(chunk.errorText)))
@@ -408,12 +380,7 @@ class ChatRepository @Inject constructor(
 					database.withWriteTransaction {
 						if (chatDao.getById(savedChat.id) == null) {
 							chatDao.insert(
-								ChatEntity(
-									id = savedChat.id,
-									title = savedChat.title,
-									modelId = savedChat.modelId,
-									createdAt = savedChat.createdAt,
-									updatedAt = savedChat.updatedAt,
+								savedChat.copy(
 									lastMessageText = preview,
 									lastMessageAt = assistantCreatedAt,
 								),
@@ -429,7 +396,7 @@ class ChatRepository @Inject constructor(
 								content = text,
 								createdAt = userCreatedAt,
 								status = MessageStatus.DONE,
-								attachments = persistedAttachments,
+								attachments = uploadedAttachments,
 							),
 						)
 						messageDao.insert(
