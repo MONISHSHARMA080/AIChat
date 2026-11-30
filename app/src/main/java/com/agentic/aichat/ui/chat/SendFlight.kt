@@ -30,17 +30,17 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.time.Duration.Companion.milliseconds
 
-// Vertical spring doubles as the list's item placement spec, so rows rise in step with the bubble.
 internal object FlightMotion {
 	const val DAMPING = 0.74f
 	const val STIFFNESS = 380f
@@ -49,14 +49,11 @@ internal object FlightMotion {
 	const val X_STIFFNESS = 240f
 }
 
-internal fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
-
 private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
 	val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
 	return t * t * (3f - 2f * t)
 }
 
-// boundsInRoot() clips against ancestors, so it misreports a fresh bubble that is still off-screen or behind the composer.
 internal fun LayoutCoordinates.rectInRoot(): Rect {
 	val p = positionInRoot()
 	return Rect(p.x, p.y, p.x + size.width, p.y + size.height)
@@ -68,22 +65,23 @@ internal class ComposerBounds {
 }
 
 internal data class SendFlight(
-		val id: String,
-		val text: String,
-		val withImage: Boolean,
-		val origin: Rect,
-		val maxWidthPx: Float,
+	val id: String,
+	val text: String,
+	val withImage: Boolean,
+	val origin: Rect,
+	val maxWidthPx: Float,
 )
 
 @Composable
 internal fun SendFlightGhost(
-		flight: SendFlight,
-		liveTarget: () -> Rect?,
-		containerOrigin: () -> Offset,
-		onLanded: () -> Unit,
+	flight: SendFlight,
+	liveTarget: () -> Rect?,
+	containerOrigin: () -> Offset,
+	onLanded: () -> Unit,
 ) {
 	val scheme = MaterialTheme.colorScheme
 	val density = LocalDensity.current
+	val currentLiveTarget by rememberUpdatedState(liveTarget)
 	val currentOnLanded by rememberUpdatedState(onLanded)
 
 	val travelX = remember { Animatable(0f) }
@@ -91,7 +89,7 @@ internal fun SendFlightGhost(
 
 	LaunchedEffect(flight.id) {
 		val first = withTimeoutOrNull(300.milliseconds) {
-			snapshotFlow { liveTarget() }.filterNotNull().first()
+			snapshotFlow { currentLiveTarget() }.filterNotNull().first()
 		}
 		if (first == null) {
 			currentOnLanded()
@@ -113,14 +111,12 @@ internal fun SendFlightGhost(
 			}
 		}
 
-		// Hand off only once the target has stopped moving (list settled), so the
-		// swap to the real bubble is pixel-exact.
 		withTimeoutOrNull(900.milliseconds) {
-			var last = liveTarget()
+			var last = currentLiveTarget()
 			var stable = 0
 			while (stable < 3) {
 				withFrameNanos { }
-				val now = liveTarget()
+				val now = currentLiveTarget()
 				if (now == last) {
 					stable++
 				} else {
@@ -139,7 +135,7 @@ internal fun SendFlightGhost(
 		topStart = 24.dp,
 		topEnd = 24.dp,
 		bottomStart = 24.dp,
-		bottomEnd = lerpF(24f, 8f, tailT).dp,
+		bottomEnd = lerp(24f, 8f, tailT).dp,
 	)
 	val bubbleColor = lerp(scheme.surfaceContainerHigh, scheme.primaryContainer, colorT)
 	val contentColor = lerp(scheme.onSurface, scheme.onPrimaryContainer, colorT)
@@ -157,8 +153,8 @@ internal fun SendFlightGhost(
 				val target = liveTarget() ?: origin
 				val px = travelX.value
 				val py = travelY.value
-				val cx = lerpF(origin.center.x, target.center.x, px)
-				val cy = lerpF(origin.center.y, target.center.y, py)
+				val cx = lerp(origin.center.x, target.center.x, px)
+				val cy = lerp(origin.center.y, target.center.y, py)
 
 				val t = py.coerceIn(0f, 1f)
 				val pop = 1f + 0.05f * sin(PI.toFloat() * min(1f, t * 1.4f))
@@ -167,7 +163,7 @@ internal fun SendFlightGhost(
 				val base = if (flight.withImage && size.width > 0f && size.height > 0f) {
 					val startScale = min(origin.width / size.width, origin.height / size.height)
 						.coerceIn(0.5f, 1.1f)
-					lerpF(startScale, 1f, t)
+					lerp(startScale, 1f, t)
 				} else {
 					1f
 				}

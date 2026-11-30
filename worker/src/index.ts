@@ -6,6 +6,7 @@ import { handleGetChatMessagesRequest } from "./handlers/chatMessagesHandler.ts"
 import { handleDownloadFileRequest, handleUploadFileRequest } from "./handlers/filesHandler.ts";
 import { handleListModelsRequest } from "./handlers/modelsHandler.ts";
 import { handleGetUsageRequest } from "./handlers/usageHandler.ts";
+import { logEvent } from "./logger.ts";
 import { authenticateRequest } from "./middleware/firebaseAuth.ts";
 
 export { ChatAgent } from "./agents/chatAgent.ts";
@@ -20,14 +21,14 @@ function assertMethod(request: Request, method: string): void {
 	}
 }
 
-function normalizePathname(raw: string): string {
-	return raw.length > 1 && raw.endsWith("/") ? raw.slice(0, -1) : raw;
-}
-
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		try {
-			const pathname = normalizePathname(new URL(request.url).pathname);
+			const rawPathname = new URL(request.url).pathname;
+			const pathname =
+				rawPathname.length > 1 && rawPathname.endsWith("/")
+					? rawPathname.slice(0, -1)
+					: rawPathname;
 
 			if (pathname === "/health") {
 				assertMethod(request, "GET");
@@ -67,12 +68,9 @@ export default {
 			if (error instanceof AppError) {
 				return errorResponse(error.status, error.code, error.message);
 			}
-			console.error(
-				JSON.stringify({
-					event: "unhandled_worker_error",
-					error: error instanceof Error ? error.message : String(error),
-				}),
-			);
+			logEvent("error", "unhandled_worker_error", {
+				error: error instanceof Error ? error.message : String(error),
+			});
 			return errorResponse(500, "internal", "internal server error");
 		}
 	},

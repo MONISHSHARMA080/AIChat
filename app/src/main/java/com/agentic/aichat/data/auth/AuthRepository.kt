@@ -8,90 +8,78 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialInterruptedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.agentic.aichat.BuildConfig
+import com.agentic.aichat.data.Outcome
+import com.agentic.aichat.data.ai.BackendApi
+import com.agentic.aichat.data.ai.backendCall
+import com.agentic.aichat.data.chat.ChatError
 import com.google.android.gms.tasks.Tasks
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.auth.PhoneMultiFactorInfo
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
 
 sealed interface GoogleSignInResult {
-	data class Success(val user: AuthUser) : GoogleSignInResult
+	data object Success : GoogleSignInResult
 	data object Cancelled : GoogleSignInResult
 	data object NoAccounts : GoogleSignInResult
 	data object Interrupted : GoogleSignInResult
-	data class Failed(val cause: Throwable) : GoogleSignInResult
+	data class Failed(val message: String?) : GoogleSignInResult
 }
 
 @Singleton
 class AuthRepository @Inject constructor(
 	@ApplicationContext private val context: Context,
 	private val firebaseAuth: FirebaseAuth,
+	private val api: BackendApi,
+	private val ioDispatcher: CoroutineDispatcher,
 ) {
+	val isSignedIn: Boolean get() = firebaseAuth.currentUser != null
+
 	suspend fun signInWithGoogle(activity: Activity): GoogleSignInResult {
+		if (BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank()) {
+			return GoogleSignInResult.Failed("Missing Google web client ID")
+		}
 		val idToken = try {
-			fetchIdToken(activity)
+			val option = GetGoogleIdOption.Builder()
+				.setFilterByAuthorizedAccounts(false)
+				.setServerClientId(BuildConfig.GOOGLE_WEB_CLIENT_ID)
+				.build()
+			val request = GetCredentialRequest.Builder()
+				.addCredentialOption(option)
+				.build()
+			val result = CredentialManager.create(context).getCredential(activity, request)
+			GoogleIdTokenCredential.createFrom(result.credential.data).idToken
+		} catch (error: CancellationException) {
+			throw error
 		} catch (error: Exception) {
 			return when (error) {
 				is GetCredentialCancellationException -> GoogleSignInResult.Cancelled
 				is NoCredentialException -> GoogleSignInResult.NoAccounts
 				is GetCredentialInterruptedException -> GoogleSignInResult.Interrupted
-				else -> GoogleSignInResult.Failed(error)
+				else -> GoogleSignInResult.Failed(error.message)
 			}
 		}
-		return firebaseSignIn(idToken)
-	}
 
-	private suspend fun fetchIdToken(activity: Activity): String {
-		if (BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank()) {
-			throw IllegalStateException("Missing Google web client ID")
-		}
-		val option = GetGoogleIdOption.Builder()
-			.setFilterByAuthorizedAccounts(false)
-			.setServerClientId(BuildConfig.GOOGLE_WEB_CLIENT_ID)
-			.build()
-		val request = GetCredentialRequest.Builder()
-			.addCredentialOption(option)
-			.build()
-		val result = CredentialManager.create(context).getCredential(activity, request)
-		return GoogleIdTokenCredential.createFrom(result.credential.data).idToken
-	}
-
-	private suspend fun firebaseSignIn(idToken: String): GoogleSignInResult =
-		withContext(Dispatchers.IO) {
-			val auth = firebaseAuth
-			val outcome = runCatching {
+		return withContext(ioDispatcher) {
+			try {
 				val credential = GoogleAuthProvider.getCredential(idToken, null)
-				Tasks.await(auth.signInWithCredential(credential))
-			}
-			val failure = outcome.exceptionOrNull()
-			if (failure is CancellationException) throw failure
-			val user = outcome.getOrNull()?.user?.toAuthUser()
-			if (user != null) {
-				GoogleSignInResult.Success(user)
-			} else {
-				GoogleSignInResult.Failed(failure ?: Exception("Empty Firebase user"))
+				val user = Tasks.await(firebaseAuth.signInWithCredential(credential)).user
+				if (user != null) GoogleSignInResult.Success else GoogleSignInResult.Failed("Empty Firebase user")
+			} catch (error: CancellationException) {
+				throw error
+			} catch (error: Exception) {
+				GoogleSignInResult.Failed(error.message)
 			}
 		}
+	}
 
-	private fun FirebaseUser.toAuthUser() = AuthUser(
-		uid = uid,
-		providerId = providerId,
-		displayName = displayName,
-		email = email,
-		phoneNumber = phoneNumber,
-		photoUrl = photoUrl?.toString(),
-		isAnonymous = isAnonymous,
-		isEmailVerified = isEmailVerified,
-		tenantId = tenantId,
-		creationTimestamp = metadata?.creationTimestamp,
-		lastSignInTimestamp = metadata?.lastSignInTimestamp,
-	)
+	suspend fun syncUser(): Outcome<Unit, ChatError> = withContext(ioDispatcher) {
+		backendCall { api.syncUser() }
+	}
 }

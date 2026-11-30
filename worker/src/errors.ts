@@ -1,3 +1,5 @@
+import { logEvent } from "./logger.ts";
+
 type ErrorCode =
 	| "unauthenticated"
 	| "invalid-argument"
@@ -37,13 +39,10 @@ export async function resolveOrThrowUnavailable<T>(
 		if (error instanceof AppError) {
 			throw error;
 		}
-		console.error(
-			JSON.stringify({
-				event: "dependency_unavailable",
-				message: unavailableMessage,
-				error: error instanceof Error ? error.message : String(error),
-			}),
-		);
+		logEvent("error", "dependency_unavailable", {
+			message: unavailableMessage,
+			error: error instanceof Error ? error.message : String(error),
+		});
 		throw new AppError("unavailable", unavailableMessage);
 	});
 }

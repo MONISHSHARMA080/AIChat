@@ -1,7 +1,8 @@
 package com.agentic.aichat.util
 
 import android.util.Log
+import com.agentic.aichat.BuildConfig
 
 fun log(message: String) {
-	Log.d("AIChatAPP", message)
+	if (BuildConfig.DEBUG) Log.d("AIChatAPP", message)
 }

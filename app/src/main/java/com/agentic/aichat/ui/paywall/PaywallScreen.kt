@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -40,10 +41,11 @@ fun PaywallScreen(
 ) {
 	val state by viewModel.uiState.collectAsStateWithLifecycle()
 	val context = LocalContext.current
+	val currentOnClose by rememberUpdatedState(onClose)
 	LaunchedEffect(state.purchased) {
 		if (state.purchased) {
 			viewModel.consumePurchased()
-			onClose()
+			currentOnClose()
 		}
 	}
 	Scaffold(

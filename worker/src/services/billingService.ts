@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { REQUEST_TIMEOUT_MS, type BillingConfig, type RevenueCatConfig } from "../env.ts";
+import { logEvent } from "../logger.ts";
 
 const REVENUECAT_BASE_URL = "https://api.revenuecat.com/v2";
 
@@ -11,6 +12,14 @@ const coinBalancesSchema = z.object({
 			balance: z.number(),
 		}),
 	),
+});
+
+const stepMetadataSchema = z.object({
+	gateway: z
+		.object({
+			cost: z.union([z.number(), z.string()]).optional(),
+		})
+		.optional(),
 });
 
 interface Usage {
@@ -130,8 +139,7 @@ export async function deductCoinsOrThrow(
 			await fallbackResponse.body?.cancel();
 		}
 
-		console.warn({
-			event: "billing_shortfall",
+		logEvent("warn", "billing_shortfall", {
 			uid,
 			requestedCoins: coinsToCharge,
 			chargedCoins,
@@ -149,8 +157,11 @@ export async function deductCoinsOrThrow(
 }
 
 export function extractStepCostUsd(step: { providerMetadata?: unknown }): number {
-	const rawCost = (step.providerMetadata as { gateway?: { cost?: unknown } } | undefined)?.gateway
-		?.cost;
+	const parsedMetadata = stepMetadataSchema.safeParse(step.providerMetadata);
+	if (!parsedMetadata.success) {
+		return 0;
+	}
+	const rawCost = parsedMetadata.data.gateway?.cost;
 	const parsed = typeof rawCost === "number" ? rawCost : Number(rawCost);
 	return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }

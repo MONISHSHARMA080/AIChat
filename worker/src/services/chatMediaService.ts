@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { isFileUIPart, type UIMessage } from "ai";
+import { logEvent } from "../logger.ts";
 import type { FileRow } from "../types/chat.ts";
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -7,12 +8,8 @@ export const MAX_READABLE_TEXT_CHARS = 24_000;
 
 const FILE_URL_PREFIX = "/files/";
 
-function baseMimeType(mediaType: string): string {
-	return mediaType.split(";")[0].trim().toLowerCase();
-}
-
 export function isReadableTextMediaType(mediaType: string): boolean {
-	const normalized = baseMimeType(mediaType);
+	const normalized = mediaType.split(";")[0].trim().toLowerCase();
 	return (
 		normalized.startsWith("text/") ||
 		normalized === "application/json" ||
@@ -78,8 +75,7 @@ export async function deleteFilesFromR2(
 	try {
 		await filesBucket.delete(files.map((file) => file.r2Key));
 	} catch (error) {
-		console.error({
-			event: "r2_cleanup_failed",
+		logEvent("error", "r2_cleanup_failed", {
 			count: files.length,
 			error: error instanceof Error ? error.message : String(error),
 		});

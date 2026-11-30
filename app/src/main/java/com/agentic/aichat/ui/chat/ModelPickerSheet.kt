@@ -1,5 +1,6 @@
 package com.agentic.aichat.ui.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.expandHorizontally
@@ -9,7 +10,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,9 +63,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.agentic.aichat.data.ai.ModelDto
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
-import com.agentic.aichat.data.ai.ModelDto
 
 private enum class PickerScreen {
 	Models,
@@ -80,8 +80,8 @@ fun ModelPickerSheet(
 	onModelSelected: (ModelDto) -> Unit,
 	onLevelSelected: (String) -> Unit,
 	onDismiss: () -> Unit,
-	modifier: Modifier = Modifier,
 	models: List<ModelDto>,
+	modifier: Modifier = Modifier,
 ) {
 	val scheme = MaterialTheme.colorScheme
 	var screen by remember { mutableStateOf(PickerScreen.Models) }
@@ -116,7 +116,7 @@ fun ModelPickerSheet(
 					onOpenEffort = { screen = PickerScreen.Effort },
 				)
 				PickerScreen.Effort -> EffortScreen(
-					levels = selectedModel.reasoning.levels,
+					levels = selectedModel.reasoning,
 					selectedLevel = selectedLevel,
 					onLevelSelected = onLevelSelected,
 					onBack = { screen = PickerScreen.Models },
@@ -253,7 +253,7 @@ private fun ModelsScreen(
 				}
 			}
 		}
-		if (!isSearching && selectedModel.reasoning.levels.isNotEmpty()) {
+		if (!isSearching && selectedModel.reasoning.isNotEmpty()) {
 			Spacer(modifier = Modifier.height(8.dp))
 			SectionLabel(text = "Reasoning")
 			EffortRow(

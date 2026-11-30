@@ -1,4 +1,5 @@
 import { AppError } from "./errors.ts";
+import { logEvent } from "./logger.ts";
 
 export const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -15,7 +16,7 @@ export interface BillingConfig extends RevenueCatConfig {
 export function requireEnv(value: string | undefined, name: string): string {
 	const trimmed = value?.trim() ?? "";
 	if (!trimmed) {
-		console.error(JSON.stringify({ event: "invalid_environment", missing: name }));
+		logEvent("error", "invalid_environment", { missing: name });
 		throw new AppError("internal", "server misconfigured");
 	}
 	return trimmed;
@@ -28,7 +29,7 @@ function parsePositiveNumber(value: string | undefined, name: string, fallback?:
 	}
 	const parsed = Number(raw);
 	if (!Number.isFinite(parsed) || parsed <= 0) {
-		console.error(JSON.stringify({ event: "invalid_environment", invalid: name }));
+		logEvent("error", "invalid_environment", { invalid: name });
 		throw new AppError("internal", "server misconfigured");
 	}
 	return parsed;

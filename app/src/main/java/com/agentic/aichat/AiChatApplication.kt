@@ -2,11 +2,8 @@ package com.agentic.aichat
 
 import android.app.Application
 import android.content.pm.ApplicationInfo
-import com.agentic.aichat.BuildConfig
-import com.agentic.aichat.billing.RevenueCatConfig
 import com.agentic.aichat.util.log
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.functions.FirebaseFunctions
 import com.revenuecat.purchases.CustomerInfo
 import com.revenuecat.purchases.LogLevel
 import com.revenuecat.purchases.Purchases
@@ -24,21 +21,11 @@ class AiChatApplication : Application() {
 
 	override fun onCreate() {
 		super.onCreate()
-		if (BuildConfig.DEBUG) {
-			FirebaseAuth.getInstance().useEmulator(
-				BuildConfig.FIREBASE_AUTH_EMULATOR_HOST,
-				BuildConfig.FIREBASE_AUTH_EMULATOR_PORT,
-			)
-			FirebaseFunctions.getInstance("us-central1").useEmulator(
-				BuildConfig.FUNCTIONS_EMULATOR_HOST,
-				BuildConfig.FUNCTIONS_EMULATOR_PORT,
-			)
-		}
-		if (isDebuggable()) {
+		if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
 			Purchases.logLevel = LogLevel.DEBUG
 		}
 		Purchases.configure(
-			PurchasesConfiguration.Builder(this, RevenueCatConfig.PUBLIC_SDK_KEY).build()
+			PurchasesConfiguration.Builder(this, BuildConfig.REVENUECAT_PUBLIC_SDK_KEY).build()
 		)
 		firebaseAuth.addAuthStateListener { auth ->
 			syncRevenueCatUser(auth.currentUser?.uid)
@@ -68,9 +55,5 @@ class AiChatApplication : Application() {
 				log("RevenueCat login failed: ${error.message} and error:$error")
 			}
 		})
-	}
-
-	private fun isDebuggable(): Boolean {
-		return (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 	}
 }

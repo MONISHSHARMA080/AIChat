@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, errors, jwtVerify, type JWTPayload } from "jose";
 import { REQUEST_TIMEOUT_MS, requireEnv } from "../env.ts";
 import { AppError } from "../errors.ts";
+import { logEvent } from "../logger.ts";
 import type { AuthUser } from "../types/auth.ts";
 
 const FIREBASE_JWKS_URL =
@@ -58,12 +59,9 @@ export async function authenticateRequest(request: Request, env: Env): Promise<A
 			error instanceof errors.JWKInvalid ||
 			error.code === "ERR_JOSE_GENERIC";
 		if (isJwksError) {
-			console.error(
-				JSON.stringify({
-					event: "firebase_jwks_error",
-					error: error instanceof Error ? error.message : String(error),
-				}),
-			);
+			logEvent("error", "firebase_jwks_error", {
+				error: error instanceof Error ? error.message : String(error),
+			});
 			throw new AppError("unavailable", "could not load auth signing keys");
 		}
 		throw new AppError("unauthenticated", "invalid auth token");

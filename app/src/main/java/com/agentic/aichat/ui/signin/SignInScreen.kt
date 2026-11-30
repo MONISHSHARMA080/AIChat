@@ -1,7 +1,6 @@
 package com.agentic.aichat.ui.signin
 
 import android.app.Activity
-import android.util.Log
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -29,9 +28,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,7 +39,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agentic.aichat.R
+import com.agentic.aichat.util.log
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -49,15 +50,16 @@ fun SignInScreen(
 	modifier: Modifier = Modifier,
 	viewModel: SignInViewModel = hiltViewModel(),
 ) {
-	val uiState by viewModel.uiState.collectAsState()
+	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 	val snackBarHostState = remember { SnackbarHostState() }
 	val context = LocalContext.current
+	val currentOnSignInSuccess by rememberUpdatedState(onSignInSuccess)
 
 	LaunchedEffect(uiState) {
 		when (val state = uiState) {
-			SignInUiState.Success -> onSignInSuccess()
+			SignInUiState.Success -> currentOnSignInSuccess()
 			is SignInUiState.Error -> {
-				Log.d("AiChat", "error and it is state:${state.message}")
+				log("Sign-in error: ${state.message}")
 				snackBarHostState.showSnackbar(state.message)
 				viewModel.consumeError()
 			}

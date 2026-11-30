@@ -16,7 +16,7 @@ data class ModelDto(
 	val name: String,
 	val description: String? = null,
 	val pricing: PricingDto? = null,
-	val reasoning: ReasoningDto = ReasoningDto(),
+	val reasoning: List<String> = emptyList(),
 	val provider: String = "",
 	val logoUrl: String? = null,
 )
@@ -25,11 +25,4 @@ data class ModelDto(
 data class PricingDto(
 	val input: Double,
 	val output: Double,
-)
-
-@Serializable
-data class ReasoningDto(
-	val levels: List<String> = emptyList(),
-	val toggle: Boolean = false,
-	val budgetTokens: Boolean = false,
 )

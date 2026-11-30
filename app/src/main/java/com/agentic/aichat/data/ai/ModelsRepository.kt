@@ -1,31 +1,29 @@
 package com.agentic.aichat.data.ai
 
+import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.ai.db.ModelDao
+import com.agentic.aichat.data.chat.ChatError
 import javax.inject.Inject
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
-interface ModelsRepository {
-	fun observeModels(): Flow<List<ModelDto>>
-	suspend fun refreshModels(): Result<Unit>
-}
-
-class ModelsRepositoryImpl @Inject constructor(
+@Singleton
+class ModelsRepository @Inject constructor(
 	private val api: BackendApi,
 	private val modelDao: ModelDao,
-) : ModelsRepository {
-	override fun observeModels(): Flow<List<ModelDto>> = modelDao.observeAll()
+	private val ioDispatcher: CoroutineDispatcher,
+) {
+	fun observeModels(): Flow<List<ModelDto>> = modelDao.observeAll()
 
-	override suspend fun refreshModels(): Result<Unit> = try {
-		withContext(Dispatchers.IO) {
-			modelDao.replaceAll(api.listModels().models)
-			Result.success(Unit)
+	suspend fun refreshModels(): Outcome<Unit, ChatError> = withContext(ioDispatcher) {
+		when (val result = backendCall { api.listModels() }) {
+			is Outcome.Err -> result
+			is Outcome.Ok -> {
+				modelDao.replaceAll(result.value.models)
+				Outcome.Ok(Unit)
+			}
 		}
-	} catch (e: CancellationException) {
-		throw e
-	} catch (e: Exception) {
-		Result.failure(e)
 	}
 }

@@ -8,12 +8,11 @@ I like ambitious ideas, simple systems, and software that feels obvious. Do not 
 
 ### Rules
 
-* do not write comments
-* ask before running Android Gradle build commands (`assembleDebug`, etc.)
+* ask before running Android Gradle build commands (`assembleDebug`, `detekt`, `lintDebug`, etc.)
 * don't write tests until asked
-* abstract only when a pattern repeats more than once; use clear variable names and avoid code bloat
-* no regex and no slop code
 * use library capabilities instead of reinventing the wheel
-* use layered architecture
+* prefer deletion and the smallest complete change; design from the caller's side
+* verify changes with `cd worker && npm run check` (enforces formatting, types, no comments, no regex, no trivial single-use helpers, and layer boundaries) and `./gradlew detekt lintDebug` (enforces Detekt, ktlint, Compose rules, no comments, layer boundaries, errors as values, no single-impl interfaces, and no trivial single-use helpers)
+* for runtime backend verification, follow `.agents/skills/verify-worker/SKILL.md`
 * see `Backend.md` when working on `worker/`
 * don't base backend decisions on the Android app — the Android app is a UI preview and will be updated to match the backend

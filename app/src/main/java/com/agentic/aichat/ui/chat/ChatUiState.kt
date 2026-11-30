@@ -6,35 +6,35 @@ import com.agentic.aichat.data.chat.db.entity.ChatEntity
 import com.agentic.aichat.data.chat.db.entity.MessageEntity
 
 data class ChatUiState(
-		val models: List<ModelDto> = emptyList(),
-		val isLoadingModels: Boolean = true,
-		val modelsErrorMessage: String? = null,
-		val chat: ChatEntity? = null,
-		val messages: List<MessageEntity> = emptyList(),
-		val newChatModelId: String? = null,
-		val pendingTurn: PendingTurn? = null,
-		val fileUris: Map<String, String> = emptyMap(),
-		val loadingFiles: Set<String> = emptySet(),
-		val failedFiles: Set<String> = emptySet(),
-		val errorMessage: String? = null,
-		val isPaywallVisible: Boolean = false,
-		val isSignInVisible: Boolean = false,
+	val models: List<ModelDto> = emptyList(),
+	val isLoadingModels: Boolean = true,
+	val modelsErrorMessage: String? = null,
+	val chat: ChatEntity? = null,
+	val messages: List<MessageEntity> = emptyList(),
+	val newChatModelId: String? = null,
+	val pendingTurn: PendingTurn? = null,
+	val fileUris: Map<String, String> = emptyMap(),
+	val loadingFiles: Set<String> = emptySet(),
+	val failedFiles: Set<String> = emptySet(),
+	val errorMessage: String? = null,
+	val isPaywallVisible: Boolean = false,
+	val isSignInVisible: Boolean = false,
 ) {
 	val isSending: Boolean get() = pendingTurn?.isFailed == false
 }
 
 data class PendingTurn(
-		val request: SendRequest,
-		val replyText: String = "",
-		val replyFiles: List<ChatAttachment> = emptyList(),
-		val isFailed: Boolean = false,
-		val savedUserMessageId: String? = null,
+	val request: SendRequest,
+	val replyText: String = "",
+	val replyFiles: List<ChatAttachment> = emptyList(),
+	val isFailed: Boolean = false,
+	val savedUserMessageId: String? = null,
 )
 
 data class SendRequest(
-		val localKey: String,
-		val text: String,
-		val modelId: String,
-		val reasoning: String? = null,
-		val attachments: List<ChatAttachment> = emptyList(),
+	val localKey: String,
+	val text: String,
+	val modelId: String,
+	val reasoning: String? = null,
+	val attachments: List<ChatAttachment> = emptyList(),
 )

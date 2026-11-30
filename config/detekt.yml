@@ -1,0 +1,174 @@
+complexity:
+  CyclomaticComplexMethod:
+    active: true
+    allowedComplexity: 16
+    ignoreAnnotated: ['Composable']
+  LongMethod:
+    active: true
+    allowedLines: 80
+    ignoreAnnotated: ['Composable']
+  LongParameterList:
+    active: true
+    ignoreDefaultParameters: true
+    ignoreDataClasses: true
+    ignoreAnnotated: ['Composable']
+  NestedBlockDepth:
+    active: true
+    allowedDepth: 4
+    ignoreAnnotated: ['Composable']
+  TooManyFunctions:
+    active: true
+    allowedFunctionsPerFile: 10
+    allowedFunctionsPerClass: 10
+    allowedFunctionsPerInterface: 10
+    allowedFunctionsPerObject: 10
+    ignoreOverridden: true
+    excludes: ['**/ui/**/*Screen.kt', '**/ui/**/*Sheet.kt', '**/ui/theme/**', '**/test/**', '**/androidTest/**']
+
+coroutines:
+  active: true
+  GlobalCoroutineUsage:
+    active: true
+  InjectDispatcher:
+    active: true
+    excludes: ['**/di/**']
+  SuspendFunSwallowedCancellation:
+    active: true
+
+exceptions:
+  SwallowedException:
+    active: true
+  TooGenericExceptionCaught:
+    active: false
+  TooGenericExceptionThrown:
+    active: true
+
+naming:
+  FunctionNaming:
+    active: true
+    ignoreAnnotated: ['Composable']
+
+potential-bugs:
+  active: true
+  IgnoredReturnValue:
+    active: true
+  UnconditionalJumpStatementInLoop:
+    active: true
+  UnreachableCatchBlock:
+    active: true
+  UnsafeCallOnNullableType:
+    active: true
+
+style:
+  ForbiddenImport:
+    active: true
+    excludes: ['**/util/Log.kt']
+    forbiddenImports:
+      - value: 'kotlin.text.Regex'
+        reason: 'Avoid regex. Use String methods (startsWith, substringBefore, all) or kotlinx.serialization instead.'
+      - value: 'java.util.regex.*'
+        reason: 'Avoid regex. Use String methods (startsWith, substringBefore, all) or kotlinx.serialization instead.'
+      - value: 'kotlinx.coroutines.GlobalScope'
+        reason: 'Avoid GlobalScope. Use viewModelScope or a lifecycle-bound CoroutineScope instead.'
+      - value: 'android.util.Log'
+        reason: 'Use com.agentic.aichat.util.log instead of android.util.Log.'
+  ForbiddenMethodCall:
+    active: true
+    methods:
+      - value: 'kotlin.text.toRegex'
+        reason: 'Avoid regex. Use String methods (startsWith, substringBefore, all) or kotlinx.serialization instead.'
+      - value: 'kotlin.io.print'
+        reason: 'Use com.agentic.aichat.util.log instead of stdout.'
+      - value: 'kotlin.io.println'
+        reason: 'Use com.agentic.aichat.util.log instead of stdout.'
+      - value: 'kotlinx.coroutines.runBlocking'
+        reason: 'Avoid runBlocking. Use suspend functions and structured concurrency instead.'
+      - value: 'kotlin.runCatching'
+        reason: 'Avoid runCatching; it catches CancellationException. Use try/catch on specific exceptions instead.'
+  ForbiddenSuppress:
+    active: true
+    rules: ['ForbiddenImport', 'ForbiddenMethodCall', 'GlobalCoroutineUsage', 'SuspendFunSwallowedCancellation', 'UnusedParameter', 'EmptyFunctionBlock']
+  MagicNumber:
+    active: false
+  MaxLineLength:
+    active: false
+  NewLineAtEndOfFile:
+    active: false
+  ReturnCount:
+    active: false
+  UnusedImport:
+    active: false
+  UnusedParameter:
+    active: true
+  UnusedPrivateFunction:
+    active: true
+  UnusedPrivateProperty:
+    active: true
+  WildcardImport:
+    active: false
+
+ktlint:
+  active: true
+  code_style: 'intellij_idea'
+  indentStyle: 'tab'
+  autoCorrect: false
+  ArgumentListWrapping:
+    active: false
+  BinaryExpressionWrapping:
+    active: false
+  BlankLineBetweenWhenConditions:
+    active: false
+  ClassSignature:
+    active: false
+  FunctionExpressionBody:
+    active: false
+  FunctionLiteral:
+    active: false
+  FunctionSignature:
+    active: false
+  ImportOrdering:
+    active: true
+    layout: '*'
+  MaximumLineLength:
+    active: true
+    maxLineLength: 140
+  NoWildcardImports:
+    active: true
+  TrailingCommaOnCallSite:
+    active: false
+  Wrapping:
+    active: false
+
+Compose:
+  ComposableNaming:
+    active: true
+  ComposableParamOrder:
+    active: true
+  ContentEmitterReturningValues:
+    active: true
+  ModifierClickableOrder:
+    active: true
+  ModifierMissing:
+    active: true
+  ModifierNotUsedAtRoot:
+    active: true
+  ModifierReused:
+    active: true
+  ModifierWithoutDefault:
+    active: true
+  MultipleEmitters:
+    active: true
+  MutableStateAutoboxing:
+    active: true
+  ParameterNaming:
+    active: false
+  RememberContentMissing:
+    active: true
+  RememberMissing:
+    active: true
+  UnstableCollections:
+    active: false
+  ViewModelForwarding:
+    active: true
+  ViewModelInjection:
+    active: true
