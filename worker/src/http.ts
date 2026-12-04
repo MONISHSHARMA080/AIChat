@@ -1,25 +1,27 @@
-import { z } from "zod";
-import { AppError } from "./errors.ts";
+import { Effect, Schema } from "effect";
+import { InvalidArgumentError } from "./errors.ts";
 
-export async function parseJsonBody<T>(
+export function parseJsonBody<S extends Schema.Top & { readonly DecodingServices: never }>(
 	request: Request,
-	schema: z.ZodType<T>,
-	options?: { allowEmpty?: boolean },
-): Promise<T> {
-	const raw = await request.text();
-	let data: unknown = {};
-	if (raw.trim().length > 0) {
-		try {
-			data = JSON.parse(raw);
-		} catch {
-			throw new AppError("invalid-argument", "invalid json body");
+	schema: S,
+	options?: { readonly allowEmpty?: boolean },
+): Effect.Effect<S["Type"], InvalidArgumentError> {
+	return Effect.gen(function* () {
+		const raw = yield* Effect.tryPromise({
+			try: () => request.text(),
+			catch: () => new InvalidArgumentError({ message: "invalid request body" }),
+		});
+		let data: unknown = {};
+		if (raw.trim().length > 0) {
+			data = yield* Effect.try({
+				try: () => JSON.parse(raw) as unknown,
+				catch: () => new InvalidArgumentError({ message: "invalid json body" }),
+			});
+		} else if (!options?.allowEmpty) {
+			return yield* new InvalidArgumentError({ message: "request body required" });
 		}
-	} else if (!options?.allowEmpty) {
-		throw new AppError("invalid-argument", "request body required");
-	}
-	const parsed = schema.safeParse(data);
-	if (!parsed.success) {
-		throw new AppError("invalid-argument", z.prettifyError(parsed.error));
-	}
-	return parsed.data;
+		return yield* Schema.decodeUnknownEffect(schema)(data).pipe(
+			Effect.mapError((error) => new InvalidArgumentError({ message: error.message })),
+		);
+	});
 }

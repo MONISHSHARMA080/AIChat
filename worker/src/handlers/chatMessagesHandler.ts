@@ -1,30 +1,35 @@
 import { getAgentByName } from "agents";
-import { z } from "zod";
-import { AppError } from "../errors.ts";
+import { Effect, Schema } from "effect";
+import { WorkerEnv } from "../env.ts";
+import { DependencyUnavailableError, InvalidArgumentError } from "../errors.ts";
 import { parseJsonBody } from "../http.ts";
-import { getChatById } from "../repositories/chatRepository.ts";
+import { ChatRepository } from "../repositories/chatRepository.ts";
 import type { AuthUser } from "../types/auth.ts";
 
-const getChatMessagesBodySchema = z.object({
-	chatId: z.string().trim().min(1),
+const GetChatMessagesBodySchema = Schema.Struct({
+	chatId: Schema.Trim.pipe(Schema.check(Schema.isMinLength(1))),
 });
 
-export async function handleGetChatMessagesRequest(
-	request: Request,
-	env: Env,
-	user: AuthUser,
-): Promise<Response> {
-	const { chatId } = await parseJsonBody(request, getChatMessagesBodySchema);
-	if (chatId.includes(":")) {
-		throw new AppError("invalid-argument", "invalid chat id");
-	}
-	const chat = await getChatById(env.DB, user.uid, chatId);
-	if (!chat) {
-		throw new AppError("not-found", "chat not found");
-	}
-	const agentStub = await getAgentByName(env.CHAT_AGENT, `${user.uid}:${chatId}`);
-	const response = await agentStub.fetch(new Request("https://chat-agent/get-messages"));
-	const headers = new Headers(response.headers);
-	headers.set("Cache-Control", "private, no-store");
-	return new Response(response.body, { status: response.status, headers });
+export function handleGetChatMessagesRequest(request: Request, user: AuthUser) {
+	return Effect.gen(function* () {
+		const { chatId } = yield* parseJsonBody(request, GetChatMessagesBodySchema);
+		if (chatId.includes(":")) {
+			return yield* new InvalidArgumentError({ message: "invalid chat id" });
+		}
+		const chats = yield* ChatRepository;
+		yield* chats.requireChatById(user.uid, chatId);
+
+		const env = yield* WorkerEnv;
+		const response = yield* Effect.tryPromise({
+			try: async () => {
+				const agentStub = await getAgentByName(env.CHAT_AGENT, `${user.uid}:${chatId}`);
+				return agentStub.fetch(new Request("https://chat-agent/get-messages"));
+			},
+			catch: (cause) =>
+				new DependencyUnavailableError({ message: "chat agent unavailable", cause }),
+		});
+		const headers = new Headers(response.headers);
+		headers.set("Cache-Control", "private, no-store");
+		return new Response(response.body, { status: response.status, headers });
+	});
 }

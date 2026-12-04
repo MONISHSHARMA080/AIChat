@@ -28,12 +28,6 @@ export default defineConfig({
 		},
 		overrides: [
 			{
-				files: ["src/logger.ts"],
-				rules: {
-					"no-console": "off",
-				},
-			},
-			{
 				files: ["src/repositories/**/*.ts"],
 				rules: {
 					"no-restricted-imports": [
