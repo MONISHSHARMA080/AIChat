@@ -1,3 +1,6 @@
+import { Context, Effect, Layer } from "effect";
+import { WorkerEnv } from "../env.ts";
+import { DatabaseError } from "../errors.ts";
 import type { AuthUser, SyncedUser } from "../types/auth.ts";
 
 interface UserRow {
@@ -19,38 +22,59 @@ const USER_COLUMNS =
 
 const UPSERT_USER_SQL = `INSERT INTO users (${USER_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(uid) DO UPDATE SET email = excluded.email, display_name = excluded.display_name, photo_url = excluded.photo_url, phone_number = excluded.phone_number, provider = excluded.provider, email_verified = excluded.email_verified, is_anonymous = excluded.is_anonymous, updated_at = excluded.updated_at, last_seen_at = excluded.last_seen_at RETURNING ${USER_COLUMNS}`;
 
-export async function upsertUser(db: D1Database, user: AuthUser): Promise<SyncedUser> {
-	const now = Date.now();
-	const row = await db
-		.prepare(UPSERT_USER_SQL)
-		.bind(
-			user.uid,
-			user.email,
-			user.displayName,
-			user.photoUrl,
-			user.phoneNumber,
-			user.provider,
-			user.emailVerified ? 1 : 0,
-			user.isAnonymous ? 1 : 0,
-			now,
-			now,
-			now,
-		)
-		.first<UserRow>();
-	if (!row) {
-		throw new Error("upsertUser did not return a row");
+export class UserRepository extends Context.Service<
+	UserRepository,
+	{
+		readonly upsertUser: (user: AuthUser) => Effect.Effect<SyncedUser, DatabaseError>;
 	}
-	return {
-		uid: row.uid,
-		email: row.email,
-		displayName: row.display_name,
-		photoUrl: row.photo_url,
-		phoneNumber: row.phone_number,
-		provider: row.provider,
-		emailVerified: row.email_verified === 1,
-		isAnonymous: row.is_anonymous === 1,
-		createdAt: row.created_at,
-		updatedAt: row.updated_at,
-		lastSeenAt: row.last_seen_at,
-	};
+>()("UserRepository") {
+	static readonly layer = Layer.effect(
+		UserRepository,
+		Effect.gen(function* () {
+			const env = yield* WorkerEnv;
+			const db = env.DB;
+
+			return {
+				upsertUser: Effect.fn("UserRepository.upsertUser")(function* (user: AuthUser) {
+					const now = Date.now();
+					const row = yield* Effect.tryPromise({
+						try: () =>
+							db
+								.prepare(UPSERT_USER_SQL)
+								.bind(
+									user.uid,
+									user.email,
+									user.displayName,
+									user.photoUrl,
+									user.phoneNumber,
+									user.provider,
+									user.emailVerified ? 1 : 0,
+									user.isAnonymous ? 1 : 0,
+									now,
+									now,
+									now,
+								)
+								.first<UserRow>(),
+						catch: (cause) => new DatabaseError({ message: "failed to upsert user", cause }),
+					});
+					if (!row) {
+						return yield* new DatabaseError({ message: "upsertUser did not return a row" });
+					}
+					return {
+						uid: row.uid,
+						email: row.email,
+						displayName: row.display_name,
+						photoUrl: row.photo_url,
+						phoneNumber: row.phone_number,
+						provider: row.provider,
+						emailVerified: row.email_verified === 1,
+						isAnonymous: row.is_anonymous === 1,
+						createdAt: row.created_at,
+						updatedAt: row.updated_at,
+						lastSeenAt: row.last_seen_at,
+					};
+				}),
+			};
+		}),
+	);
 }

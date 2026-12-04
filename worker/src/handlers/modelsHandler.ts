@@ -1,12 +1,7 @@
-import { getModelCatalogConfig } from "../env.ts";
-import { resolveOrThrowUnavailable } from "../errors.ts";
-import { fetchAvailableModels } from "../services/modelCatalogService.ts";
+import { Effect } from "effect";
+import { ModelCatalogService } from "../services/modelCatalogService.ts";
 
-export async function handleListModelsRequest(env: Env, ctx: ExecutionContext): Promise<Response> {
-	const config = getModelCatalogConfig(env);
-	const models = await resolveOrThrowUnavailable(
-		fetchAvailableModels({ ...config, ctx }),
-		"could not load models",
-	);
-	return Response.json({ models });
-}
+export const handleListModelsRequest = Effect.gen(function* () {
+	const catalog = yield* ModelCatalogService;
+	return Response.json({ models: yield* catalog.fetchAvailableModels() });
+});
