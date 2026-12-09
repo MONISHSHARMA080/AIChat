@@ -15,8 +15,7 @@
 		"agents": "^0.34.0",
 		"ai": "^7.0.179",
 		"effect": "^4.2.1",
-		"jose": "^6.2.18",
-		"zod": "^4.6.7"
+		"jose": "^6.2.18"
 	},
 	"devDependencies": {
 		"@cloudflare/vite-plugin": "^2.0.0-rc.0",

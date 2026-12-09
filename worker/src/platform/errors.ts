@@ -1,0 +1,65 @@
+import { Schema } from "effect";
+
+export class UnauthenticatedError extends Schema.TaggedError<UnauthenticatedError>()(
+	"UnauthenticatedError",
+	{
+		message: Schema.String,
+	},
+) {}
+
+export class InvalidArgumentError extends Schema.TaggedError<InvalidArgumentError>()(
+	"InvalidArgumentError",
+	{
+		message: Schema.String,
+	},
+) {}
+
+export class NotFoundError extends Schema.TaggedError<NotFoundError>()("NotFoundError", {
+	message: Schema.String,
+}) {}
+
+export class MethodNotAllowedError extends Schema.TaggedError<MethodNotAllowedError>()(
+	"MethodNotAllowedError",
+	{
+		message: Schema.String,
+	},
+) {}
+
+export class ResourceExhaustedError extends Schema.TaggedError<ResourceExhaustedError>()(
+	"ResourceExhaustedError",
+	{
+		message: Schema.String,
+	},
+) {}
+
+export class UnavailableError extends Schema.TaggedError<UnavailableError>()("UnavailableError", {
+	message: Schema.String,
+}) {}
+
+export class InternalError extends Schema.TaggedError<InternalError>()("InternalError", {
+	message: Schema.String,
+}) {}
+
+export type AppError =
+	| UnauthenticatedError
+	| InvalidArgumentError
+	| NotFoundError
+	| MethodNotAllowedError
+	| ResourceExhaustedError
+	| UnavailableError
+	| InternalError;
+
+const ERROR_HTTP_MAP: Record<AppError["_tag"], { code: string; status: number }> = {
+	UnauthenticatedError: { code: "unauthenticated", status: 401 },
+	InvalidArgumentError: { code: "invalid-argument", status: 400 },
+	NotFoundError: { code: "not-found", status: 404 },
+	MethodNotAllowedError: { code: "method-not-allowed", status: 405 },
+	ResourceExhaustedError: { code: "resource-exhausted", status: 402 },
+	UnavailableError: { code: "unavailable", status: 503 },
+	InternalError: { code: "internal", status: 500 },
+};
+
+export function toErrorResponse(error: AppError): Response {
+	const { code, status } = ERROR_HTTP_MAP[error._tag];
+	return Response.json({ error: { code, message: error.message } }, { status });
+}

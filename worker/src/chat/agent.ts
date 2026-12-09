@@ -1,0 +1,383 @@
+import {
+	AIChatAgent,
+	type ChatResponseResult,
+	type OnChatMessageOptions,
+} from "@cloudflare/ai-chat";
+import type { Connection } from "agents";
+import {
+	convertToModelMessages,
+	createGateway,
+	createUIMessageStreamResponse,
+	isFileUIPart,
+	isStepCount,
+	isTextUIPart,
+	pruneMessages,
+	streamText,
+	toUIMessageStream,
+	type GenerateTextOnEndCallback,
+	type GenerateTextStepEndEvent,
+	type ToolSet,
+	type UIMessage,
+	type UIMessageChunk,
+} from "ai";
+import { Cause, Effect, Exit, Option, Schema } from "effect";
+import { deductCoins, extractStepCostUsd, getUserUsage } from "../billing/revenuecat.ts";
+import {
+	deleteFiles,
+	extractFileIdFromUrl,
+	hydrateModelMessages,
+	type FileRow,
+} from "../files/storage.ts";
+import { requireEnv } from "../platform/env.ts";
+import {
+	InvalidArgumentError,
+	ResourceExhaustedError,
+	UnavailableError,
+	type AppError,
+} from "../platform/errors.ts";
+import { logErrorSync, runAgentEffect, runAgentEffectExit } from "../platform/runtime.ts";
+import { saveChatTurn } from "./repository.ts";
+import { createChatTools } from "./tools.ts";
+
+const AGENT_INSTRUCTIONS =
+	"You are a concise, helpful AI assistant. You have tools to inspect chat files and create downloadable text files. Use tools only when they genuinely help answer the user's request.";
+
+const MAX_AGENT_STEPS = 25;
+
+const reasoningLevelSchema = Schema.Literals([
+	"provider-default",
+	"none",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+]);
+
+const chatRequestBodySchema = Schema.Struct({
+	model: Schema.Trim.check(Schema.isMinLength(1)),
+	reasoning: Schema.optional(Schema.NullOr(reasoningLevelSchema)),
+});
+
+const decodeChatRequestBody = Schema.decodeUnknownEffect(chatRequestBodySchema);
+
+type ReasoningLevel = (typeof reasoningLevelSchema)["Type"];
+
+interface BillingPayload {
+	gatewayCostUsd: number;
+	idempotencyKey: string;
+}
+
+interface ActiveTurn {
+	requestId: string;
+	modelId: string;
+	title: string;
+	attachedFileIds: string[];
+	generatedFiles: FileRow[];
+	remainingCoins: number;
+	stepIndex: number;
+	billingError: AppError | null;
+	cleanupAbortListener: () => void;
+}
+
+function getMessageText(message: UIMessage): string {
+	return message.parts
+		.filter(isTextUIPart)
+		.map((part) => part.text)
+		.join("");
+}
+
+function createBillingErrorTransform(
+	turn: ActiveTurn,
+): TransformStream<UIMessageChunk, UIMessageChunk> {
+	let emittedBillingError = false;
+	return new TransformStream<UIMessageChunk, UIMessageChunk>({
+		transform(chunk, controller) {
+			if (chunk.type === "abort" && turn.billingError && !emittedBillingError) {
+				emittedBillingError = true;
+				controller.enqueue({
+					type: "error",
+					errorText: turn.billingError.message,
+				});
+				return;
+			}
+			controller.enqueue(chunk);
+		},
+		flush(controller) {
+			if (turn.billingError && !emittedBillingError) {
+				emittedBillingError = true;
+				controller.enqueue({
+					type: "error",
+					errorText: turn.billingError.message,
+				});
+			}
+		},
+	});
+}
+
+export class ChatAgent extends AIChatAgent<Env> {
+	private activeTurn: ActiveTurn | null = null;
+
+	private get identity(): { uid: string; chatId: string } {
+		const [uid, chatId] = this.name.split(":");
+		return { uid, chatId };
+	}
+
+	override validateStateChange(_nextState: unknown, source: Connection | "server"): void {
+		if (source !== "server") {
+			throw new Error("client state updates are not allowed");
+		}
+	}
+
+	async deductTurnCoins(payload: BillingPayload): Promise<void> {
+		const { uid } = this.identity;
+		await runAgentEffect(
+			deductCoins(uid, payload.gatewayCostUsd, payload.idempotencyKey).pipe(
+				Effect.catchTag("ResourceExhaustedError", () => Effect.void),
+				Effect.asVoid,
+			),
+			this.env,
+		);
+	}
+
+	override async onChatMessage(
+		_onFinish: GenerateTextOnEndCallback,
+		options?: OnChatMessageOptions,
+	): Promise<Response> {
+		const { uid, chatId } = this.identity;
+		const currentMessages = this.messages;
+		const prepared = await runAgentEffect(
+			Effect.gen(function* () {
+				const parsedBody = yield* decodeChatRequestBody(options?.body ?? {}).pipe(
+					Effect.mapError(() => new InvalidArgumentError({ message: "model is required" })),
+				);
+				const gatewayApiKey = yield* requireEnv("AI_GATEWAY_API_KEY");
+				const coinBalance = (yield* getUserUsage(uid)).balance;
+				if (coinBalance <= 0) {
+					return yield* new ResourceExhaustedError({ message: "insufficient credits" });
+				}
+				const hydratedMessages = yield* hydrateModelMessages(currentMessages, uid);
+				return {
+					model: parsedBody.model,
+					reasoning: parsedBody.reasoning ?? undefined,
+					gatewayApiKey,
+					coinBalance,
+					hydratedMessages,
+				};
+			}),
+			this.env,
+		);
+
+		const latestUserMessage = currentMessages.findLast((message) => message.role === "user");
+		const attachedFileIds = [
+			...new Set(
+				(latestUserMessage?.parts ?? [])
+					.filter(isFileUIPart)
+					.map((part) => extractFileIdFromUrl(part.url))
+					.filter((id): id is string => id !== null),
+			),
+		];
+
+		const userText = latestUserMessage ? getMessageText(latestUserMessage) : "";
+		const firstLine = userText
+			.split("\n")
+			.map((line) => line.trim())
+			.find((line) => line.length > 0);
+		const turn: ActiveTurn = {
+			requestId: options?.requestId ?? crypto.randomUUID(),
+			modelId: prepared.model,
+			title: (firstLine || "New chat").slice(0, 48),
+			attachedFileIds,
+			generatedFiles: [],
+			remainingCoins: prepared.coinBalance,
+			stepIndex: 0,
+			billingError: null,
+			cleanupAbortListener: () => {},
+		};
+
+		return this.streamTurnResponse({
+			uid,
+			chatId,
+			turn,
+			gatewayApiKey: prepared.gatewayApiKey,
+			hydratedMessages: prepared.hydratedMessages,
+			reasoning: prepared.reasoning,
+			abortSignal: options?.abortSignal,
+		});
+	}
+
+	private async streamTurnResponse(params: {
+		uid: string;
+		chatId: string;
+		turn: ActiveTurn;
+		gatewayApiKey: string;
+		hydratedMessages: UIMessage[];
+		reasoning: ReasoningLevel | undefined;
+		abortSignal?: AbortSignal;
+	}): Promise<Response> {
+		const tools = createChatTools({
+			env: this.env,
+			uid: params.uid,
+			chatId: params.chatId,
+			attachedFileIds: params.turn.attachedFileIds,
+			generatedFiles: params.turn.generatedFiles,
+		});
+		const modelMessages = pruneMessages({
+			messages: await convertToModelMessages(params.hydratedMessages, { tools }),
+			reasoning: "before-last-message",
+			toolCalls: "before-last-2-messages",
+		});
+
+		const turnAbortController = new AbortController();
+		const onExternalAbort = () => turnAbortController.abort(params.abortSignal?.reason);
+		if (params.abortSignal?.aborted) {
+			turnAbortController.abort(params.abortSignal.reason);
+		} else if (params.abortSignal) {
+			params.abortSignal.addEventListener("abort", onExternalAbort, { once: true });
+			params.turn.cleanupAbortListener = () => {
+				params.abortSignal?.removeEventListener("abort", onExternalAbort);
+			};
+		}
+
+		const result = streamText({
+			model: createGateway({ apiKey: params.gatewayApiKey })(params.turn.modelId),
+			instructions: `${AGENT_INSTRUCTIONS} Current UTC date: ${new Date().toISOString().slice(0, 10)}.`,
+			messages: modelMessages,
+			tools,
+			timeout: { totalMs: 300_000, stepMs: 120_000, chunkMs: 30_000 },
+			stopWhen: [
+				isStepCount(MAX_AGENT_STEPS),
+				() => turnAbortController.signal.aborted || params.turn.remainingCoins <= 0,
+			],
+			reasoning: params.reasoning,
+			abortSignal: turnAbortController.signal,
+			providerOptions: {
+				gateway: { user: params.uid, tags: ["chat", "agent"] },
+			},
+			onStepEnd: async (step) => {
+				await this.handleStepBilling(
+					params.uid,
+					params.chatId,
+					params.turn,
+					step,
+					turnAbortController,
+				);
+			},
+		});
+
+		this.activeTurn = params.turn;
+		const stream = toUIMessageStream({
+			stream: result.stream,
+			tools,
+			sendSources: true,
+			onError: (error) => {
+				logErrorSync("chat_stream_error", {
+					uid: params.uid,
+					chatId: params.chatId,
+					error: error instanceof Error ? error.message : String(error),
+				});
+				return error instanceof Error ? error.message : "An error occurred.";
+			},
+		}).pipeThrough(createBillingErrorTransform(params.turn));
+		return createUIMessageStreamResponse({ stream });
+	}
+
+	private async handleStepBilling(
+		uid: string,
+		chatId: string,
+		turn: ActiveTurn,
+		step: GenerateTextStepEndEvent<ToolSet>,
+		turnAbortController: AbortController,
+	): Promise<void> {
+		if (turnAbortController.signal.aborted) {
+			return;
+		}
+		turn.stepIndex += 1;
+		const stepCostUsd = extractStepCostUsd(step);
+		if (stepCostUsd <= 0) {
+			return;
+		}
+
+		const idempotencyKey = `${turn.requestId}:step:${turn.stepIndex}`;
+		const exit = await runAgentEffectExit(deductCoins(uid, stepCostUsd, idempotencyKey), this.env);
+
+		if (Exit.isFailure(exit)) {
+			const errorOption = Cause.findErrorOption(exit.cause);
+			const billingError: AppError = Option.isSome(errorOption)
+				? errorOption.value
+				: new UnavailableError({ message: "billing deduction failed" });
+			turn.billingError = billingError;
+			logErrorSync("chat_step_billing_failed", {
+				uid,
+				chatId,
+				stepIndex: turn.stepIndex,
+				error: billingError.message,
+			});
+			if (billingError._tag === "UnavailableError") {
+				try {
+					await this.queue(
+						"deductTurnCoins",
+						{ gatewayCostUsd: stepCostUsd, idempotencyKey },
+						{ id: idempotencyKey, retry: { maxAttempts: 5, baseDelayMs: 500, maxDelayMs: 3000 } },
+					);
+				} catch (queueError) {
+					logErrorSync("chat_step_billing_queue_failed", {
+						uid,
+						chatId,
+						stepIndex: turn.stepIndex,
+						error: queueError instanceof Error ? queueError.message : String(queueError),
+					});
+				}
+			}
+			turnAbortController.abort(billingError);
+			return;
+		}
+
+		const { chargedCoins, remainingBalance } = exit.value;
+		turn.remainingCoins =
+			remainingBalance !== null
+				? remainingBalance
+				: Math.max(0, turn.remainingCoins - chargedCoins);
+	}
+
+	protected override async onChatResponse(result: ChatResponseResult): Promise<void> {
+		const turn = this.activeTurn?.requestId === result.requestId ? this.activeTurn : null;
+		this.activeTurn = null;
+		if (!turn) {
+			return;
+		}
+		turn.cleanupAbortListener();
+
+		const { uid, chatId } = this.identity;
+		if (result.status !== "completed" || turn.billingError !== null) {
+			await runAgentEffectExit(deleteFiles(turn.generatedFiles), this.env);
+			return;
+		}
+
+		const preview =
+			getMessageText(result.message).slice(0, 200) ||
+			(turn.generatedFiles.length > 0 ? "[file]" : "");
+
+		await runAgentEffectExit(
+			saveChatTurn({
+				userId: uid,
+				chatId,
+				title: turn.title,
+				modelId: turn.modelId,
+				preview,
+				at: Date.now(),
+				attachedFileIds: turn.attachedFileIds,
+				generatedFiles: turn.generatedFiles,
+			}).pipe(
+				Effect.tapCause((cause) =>
+					Effect.logError("chat_turn_save_failed").pipe(
+						Effect.annotateLogs({ uid, chatId, error: Cause.pretty(cause) }),
+						Effect.andThen(deleteFiles(turn.generatedFiles)),
+					),
+				),
+			),
+			this.env,
+		);
+	}
+}

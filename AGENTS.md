@@ -18,3 +18,13 @@ I like ambitious ideas, simple systems, and software that feels obvious. Do not 
 * for deep security/correctness and code-quality branch audits, run `/thermos` (`.agents/skills/thermos/SKILL.md`), which fans out `thermo-nuclear-review-subagent` and `thermo-nuclear-code-quality-review-subagent`
 * see `Backend.md` when working on `worker/`
 * don't base backend decisions on the Android app — the Android app is a UI preview and will be updated to match the backend
+
+# Learning more about Effect
+
+This repository uses the Effect Typescript library.
+
+Before writing any Effect code, first read `worker/node_modules/effect/AGENTS.md`
+**completely**, and follow the links in the file when required.
+
+If you need to learn more about particular Effect apis and concepts that the
+guide doesn't cover, search through the source code in `worker/node_modules/effect/src`.
