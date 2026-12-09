@@ -1,4 +1,5 @@
-import { AppError } from "./errors.ts";
+import { Effect } from "effect";
+import { MethodNotAllowedError, NotFoundError } from "./errors.ts";
 import { handleSyncUserRequest } from "./handlers/authHandler.ts";
 import { handleChatAgentRequest } from "./handlers/chatAgentHandler.ts";
 import { handleListChatsRequest } from "./handlers/chatListHandler.ts";
@@ -6,72 +7,66 @@ import { handleGetChatMessagesRequest } from "./handlers/chatMessagesHandler.ts"
 import { handleDownloadFileRequest, handleUploadFileRequest } from "./handlers/filesHandler.ts";
 import { handleListModelsRequest } from "./handlers/modelsHandler.ts";
 import { handleGetUsageRequest } from "./handlers/usageHandler.ts";
-import { logEvent } from "./logger.ts";
-import { authenticateRequest } from "./middleware/firebaseAuth.ts";
+import { FirebaseAuth } from "./middleware/firebaseAuth.ts";
+import { runWorkerEffect } from "./runtime.ts";
 
 export { ChatAgent } from "./agents/chatAgent.ts";
 
-function errorResponse(status: number, code: string, message: string): Response {
-	return Response.json({ error: { code, message } }, { status });
+function assertMethod(request: Request, method: string) {
+	if (request.method !== method) {
+		return Effect.fail(new MethodNotAllowedError({ message: "method not allowed" }));
+	}
+	return Effect.void;
 }
 
-function assertMethod(request: Request, method: string): void {
-	if (request.method !== method) {
-		throw new AppError("method-not-allowed", "method not allowed");
-	}
+function routeRequest(request: Request) {
+	return Effect.gen(function* () {
+		const rawPathname = new URL(request.url).pathname;
+		const pathname =
+			rawPathname.length > 1 && rawPathname.endsWith("/")
+				? rawPathname.slice(0, -1)
+				: rawPathname;
+
+		if (pathname === "/health") {
+			yield* assertMethod(request, "GET");
+			return Response.json({ status: "ok" });
+		}
+
+		const auth = yield* FirebaseAuth;
+		const user = yield* auth.authenticateRequest(request);
+
+		switch (pathname) {
+			case "/auth/sync":
+				yield* assertMethod(request, "POST");
+				return yield* handleSyncUserRequest(user);
+			case "/usage":
+				yield* assertMethod(request, "GET");
+				return yield* handleGetUsageRequest(user);
+			case "/models":
+				yield* assertMethod(request, "GET");
+				return yield* handleListModelsRequest();
+			case "/agents/chat-agent":
+				return yield* handleChatAgentRequest(request, user);
+			case "/chats":
+				yield* assertMethod(request, "POST");
+				return yield* handleListChatsRequest(request, user);
+			case "/chats/messages":
+				yield* assertMethod(request, "POST");
+				return yield* handleGetChatMessagesRequest(request, user);
+			case "/files":
+				yield* assertMethod(request, "POST");
+				return yield* handleUploadFileRequest(request, user);
+			case "/files/download":
+				yield* assertMethod(request, "POST");
+				return yield* handleDownloadFileRequest(request, user);
+			default:
+				return yield* new NotFoundError({ message: "not found" });
+		}
+	});
 }
 
 export default {
-	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-		try {
-			const rawPathname = new URL(request.url).pathname;
-			const pathname =
-				rawPathname.length > 1 && rawPathname.endsWith("/")
-					? rawPathname.slice(0, -1)
-					: rawPathname;
-
-			if (pathname === "/health") {
-				assertMethod(request, "GET");
-				return Response.json({ status: "ok" });
-			}
-
-			const user = await authenticateRequest(request, env);
-
-			switch (pathname) {
-				case "/auth/sync":
-					assertMethod(request, "POST");
-					return await handleSyncUserRequest(env, user);
-				case "/usage":
-					assertMethod(request, "GET");
-					return await handleGetUsageRequest(env, user);
-				case "/models":
-					assertMethod(request, "GET");
-					return await handleListModelsRequest(env, ctx);
-				case "/agents/chat-agent":
-					return await handleChatAgentRequest(request, env, user);
-				case "/chats":
-					assertMethod(request, "POST");
-					return await handleListChatsRequest(request, env, user);
-				case "/chats/messages":
-					assertMethod(request, "POST");
-					return await handleGetChatMessagesRequest(request, env, user);
-				case "/files":
-					assertMethod(request, "POST");
-					return await handleUploadFileRequest(request, env, user);
-				case "/files/download":
-					assertMethod(request, "POST");
-					return await handleDownloadFileRequest(request, env, user);
-				default:
-					return errorResponse(404, "not-found", "not found");
-			}
-		} catch (error) {
-			if (error instanceof AppError) {
-				return errorResponse(error.status, error.code, error.message);
-			}
-			logEvent("error", "unhandled_worker_error", {
-				error: error instanceof Error ? error.message : String(error),
-			});
-			return errorResponse(500, "internal", "internal server error");
-		}
+	fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+		return runWorkerEffect(routeRequest(request), env, ctx);
 	},
 } satisfies ExportedHandler<Env>;

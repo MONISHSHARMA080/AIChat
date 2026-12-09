@@ -1,5 +1,12 @@
+import { Context, Effect, Layer } from "effect";
 import { z } from "zod";
-import { REQUEST_TIMEOUT_MS } from "../env.ts";
+import {
+	CloudflareEnv,
+	getModelCatalogConfig,
+	REQUEST_TIMEOUT_MS,
+	WorkerExecutionContext,
+} from "../env.ts";
+import { InternalError, UnavailableError } from "../errors.ts";
 import { logEvent } from "../logger.ts";
 import type { ModelPricing } from "../types/chat.ts";
 
@@ -61,45 +68,18 @@ function parsePrice(value: string | number | null | undefined): number | null {
 	return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-export async function fetchAvailableModels(options: {
-	logoBaseUrl: string;
-	cacheTtlHours: number;
-	ctx: Pick<ExecutionContext, "waitUntil">;
-}): Promise<ModelInfo[]> {
-	const cacheTtlSeconds = Math.max(1, Math.floor(options.cacheTtlHours * 3600));
-	const cacheKeyRequest = new Request(MODEL_CATALOG_CACHE_URL, { method: "GET" });
-
-	try {
-		const cachedResponse = await caches.default.match(cacheKeyRequest);
-		if (cachedResponse) {
-			const parsedCache = cachedModelsSchema.safeParse(await cachedResponse.json());
-			if (parsedCache.success) {
-				return parsedCache.data;
-			}
-		}
-	} catch (error) {
-		logEvent("warn", "model_catalog_cache_read_failed", {
-			error: error instanceof Error ? error.message : String(error),
-		});
-	}
-
-	const response = await fetch(VERCEL_AI_GATEWAY_MODELS_URL, {
-		signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-	});
-	if (!response.ok) {
-		await response.body?.cancel();
-		throw new Error(`catalog request failed: ${response.status}`);
-	}
-
-	const parsedCatalog = gatewayModelsSchema.parse(await response.json());
-	const trimmedLogoBase = options.logoBaseUrl.trim();
+function mapGatewayModels(
+	entries: z.infer<typeof gatewayModelsSchema>["data"],
+	logoBaseUrl: string,
+): ModelInfo[] {
+	const trimmedLogoBase = logoBaseUrl.trim();
 	const normalizedLogoBase = trimmedLogoBase
 		? trimmedLogoBase.endsWith("/")
 			? trimmedLogoBase
 			: `${trimmedLogoBase}/`
 		: "";
 
-	const models: ModelInfo[] = parsedCatalog.data
+	return entries
 		.filter((entry) => (entry.type ?? "language") === "language")
 		.map((entry) => {
 			const input = parsePrice(entry.pricing?.input);
@@ -120,24 +100,99 @@ export async function fetchAvailableModels(options: {
 					: null,
 			};
 		});
+}
 
-	options.ctx.waitUntil(
-		caches.default
-			.put(
-				cacheKeyRequest,
-				new Response(JSON.stringify(models), {
-					headers: {
-						"Content-Type": "application/json",
-						"Cache-Control": `public, max-age=${cacheTtlSeconds}`,
-					},
+function readCachedModels(cacheKeyRequest: Request): Effect.Effect<ModelInfo[] | null> {
+	return Effect.tryPromise({
+		try: async () => {
+			const cachedResponse = await caches.default.match(cacheKeyRequest);
+			if (!cachedResponse) {
+				return null;
+			}
+			const parsedCache = cachedModelsSchema.safeParse(await cachedResponse.json());
+			return parsedCache.success ? parsedCache.data : null;
+		},
+		catch: (error) => {
+			logEvent("warn", "model_catalog_cache_read_failed", {
+				error: error instanceof Error ? error.message : String(error),
+			});
+			return null;
+		},
+	}).pipe(Effect.catch(() => Effect.succeed(null)));
+}
+
+export class ModelCatalogService extends Context.Service<
+	ModelCatalogService,
+	{
+		readonly fetchAvailableModels: () => Effect.Effect<
+			ModelInfo[],
+			UnavailableError | InternalError,
+			WorkerExecutionContext
+		>;
+	}
+>()("aichat/ModelCatalogService") {}
+
+export const ModelCatalogServiceLive = Layer.succeed(ModelCatalogService, {
+	fetchAvailableModels: Effect.fn("ModelCatalogService.fetchAvailableModels")(function* () {
+		const env = yield* CloudflareEnv;
+		const ctx = yield* WorkerExecutionContext;
+		const config = yield* getModelCatalogConfig(env);
+		const cacheTtlSeconds = Math.max(1, Math.floor(config.cacheTtlHours * 3600));
+		const cacheKeyRequest = new Request(MODEL_CATALOG_CACHE_URL, { method: "GET" });
+
+		const cached = yield* readCachedModels(cacheKeyRequest);
+		if (cached) {
+			return cached;
+		}
+
+		const response = yield* Effect.tryPromise({
+			try: () =>
+				fetch(VERCEL_AI_GATEWAY_MODELS_URL, {
+					signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 				}),
-			)
-			.catch((error) => {
-				logEvent("warn", "model_catalog_cache_write_failed", {
+			catch: (error) => {
+				logEvent("error", "model_catalog_fetch_failed", {
 					error: error instanceof Error ? error.message : String(error),
 				});
-			}),
-	);
+				return new UnavailableError({ message: "could not load models" });
+			},
+		});
+		if (!response.ok) {
+			yield* Effect.promise(() => response.body?.cancel() ?? Promise.resolve());
+			logEvent("error", "model_catalog_fetch_failed", { status: response.status });
+			return yield* new UnavailableError({ message: "could not load models" });
+		}
 
-	return models;
-}
+		const parsedCatalog = yield* Effect.tryPromise({
+			try: async () => gatewayModelsSchema.parse(await response.json()),
+			catch: (error) => {
+				logEvent("error", "model_catalog_parse_failed", {
+					error: error instanceof Error ? error.message : String(error),
+				});
+				return new UnavailableError({ message: "could not load models" });
+			},
+		});
+
+		const models = mapGatewayModels(parsedCatalog.data, config.logoBaseUrl);
+
+		ctx.waitUntil(
+			caches.default
+				.put(
+					cacheKeyRequest,
+					new Response(JSON.stringify(models), {
+						headers: {
+							"Content-Type": "application/json",
+							"Cache-Control": `public, max-age=${cacheTtlSeconds}`,
+						},
+					}),
+				)
+				.catch((error) => {
+					logEvent("warn", "model_catalog_cache_write_failed", {
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}),
+		);
+
+		return models;
+	}),
+});

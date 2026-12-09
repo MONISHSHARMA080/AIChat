@@ -1,6 +1,7 @@
+import { Effect } from "effect";
 import { z } from "zod";
 import { parseJsonBody } from "../http.ts";
-import { listChats } from "../repositories/chatRepository.ts";
+import { ChatRepository } from "../repositories/chatRepository.ts";
 import type { AuthUser } from "../types/auth.ts";
 
 const DEFAULT_CHAT_LIST_LIMIT = 20;
@@ -17,13 +18,13 @@ const listChatsBodySchema = z.object({
 		.default(null),
 });
 
-export async function handleListChatsRequest(
-	request: Request,
-	env: Env,
-	user: AuthUser,
-): Promise<Response> {
-	const { limit, cursor } = await parseJsonBody(request, listChatsBodySchema, {
-		allowEmpty: true,
+export function handleListChatsRequest(request: Request, user: AuthUser) {
+	return Effect.gen(function* () {
+		const { limit, cursor } = yield* parseJsonBody(request, listChatsBodySchema, {
+			allowEmpty: true,
+		});
+		const chatRepository = yield* ChatRepository;
+		const result = yield* chatRepository.listChats(user.uid, limit, cursor);
+		return Response.json(result);
 	});
-	return Response.json(await listChats(env.DB, user.uid, limit, cursor));
 }

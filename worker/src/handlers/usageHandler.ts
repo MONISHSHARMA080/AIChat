@@ -1,12 +1,11 @@
-import { getRevenueCatConfig } from "../env.ts";
-import { resolveOrThrowUnavailable } from "../errors.ts";
-import { getUserUsage } from "../services/billingService.ts";
+import { Effect } from "effect";
+import { BillingService } from "../services/billingService.ts";
 import type { AuthUser } from "../types/auth.ts";
 
-export async function handleGetUsageRequest(env: Env, user: AuthUser): Promise<Response> {
-	const usage = await resolveOrThrowUnavailable(
-		getUserUsage(getRevenueCatConfig(env), user.uid),
-		"balance is temporarily unavailable",
-	);
-	return Response.json(usage);
+export function handleGetUsageRequest(user: AuthUser) {
+	return Effect.gen(function* () {
+		const billing = yield* BillingService;
+		const usage = yield* billing.getUserUsage(user.uid);
+		return Response.json(usage);
+	});
 }
