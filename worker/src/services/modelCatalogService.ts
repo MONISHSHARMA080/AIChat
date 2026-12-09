@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { REQUEST_TIMEOUT_MS } from "../env.ts";
 import { logEvent } from "../logger.ts";
-import type { ModelPricing } from "../types/chat.ts";
 
 const VERCEL_AI_GATEWAY_MODELS_URL = "https://ai-gateway.vercel.sh/v1/models";
 const MODEL_CATALOG_CACHE_URL = "https://cache.aichat.internal/ai-models/catalog-v2";
@@ -31,27 +30,19 @@ const gatewayModelsSchema = z.object({
 	),
 });
 
-export interface ModelInfo {
-	id: string;
-	name: string;
-	description: string | null;
-	pricing: ModelPricing | null;
-	reasoning: string[];
-	provider: string;
-	logoUrl: string | null;
-}
+const modelInfoSchema = z.object({
+	id: z.string(),
+	name: z.string(),
+	description: z.string().nullable(),
+	pricing: z.object({ input: z.number(), output: z.number() }).nullable(),
+	reasoning: z.array(z.string()),
+	provider: z.string(),
+	logoUrl: z.string().nullable(),
+});
 
-const cachedModelsSchema = z.array(
-	z.object({
-		id: z.string(),
-		name: z.string(),
-		description: z.string().nullable(),
-		pricing: z.object({ input: z.number(), output: z.number() }).nullable(),
-		reasoning: z.array(z.string()),
-		provider: z.string(),
-		logoUrl: z.string().nullable(),
-	}),
-);
+const cachedModelsSchema = z.array(modelInfoSchema);
+
+type ModelInfo = z.infer<typeof modelInfoSchema>;
 
 function parsePrice(value: string | number | null | undefined): number | null {
 	if (value === null || value === undefined || value === "") {
@@ -61,15 +52,17 @@ function parsePrice(value: string | number | null | undefined): number | null {
 	return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-function buildLogoUrl(normalizedLogoBase: string, provider: string): string | null {
-	if (!normalizedLogoBase) {
+function parseLogoBaseUrl(rawUrl: string): URL | null {
+	const trimmed = rawUrl.trim();
+	if (!trimmed) {
 		return null;
 	}
+	const normalized = trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
 	try {
-		return new URL(`logos/${provider.toLowerCase()}.svg`, normalizedLogoBase).toString();
+		return new URL(normalized);
 	} catch (error) {
 		logEvent("warn", "invalid_logo_base_url", {
-			logoBaseUrl: normalizedLogoBase,
+			logoBaseUrl: trimmed,
 			error: error instanceof Error ? error.message : String(error),
 		});
 		return null;
@@ -82,14 +75,9 @@ export async function fetchAvailableModels(options: {
 	ctx: Pick<ExecutionContext, "waitUntil">;
 }): Promise<ModelInfo[]> {
 	const cacheTtlSeconds = Math.max(1, Math.floor(options.cacheTtlHours * 3600));
-	const trimmedLogoBase = options.logoBaseUrl.trim();
-	const normalizedLogoBase = trimmedLogoBase
-		? trimmedLogoBase.endsWith("/")
-			? trimmedLogoBase
-			: `${trimmedLogoBase}/`
-		: "";
+	const logoBase = parseLogoBaseUrl(options.logoBaseUrl);
 	const cacheKeyRequest = new Request(
-		`${MODEL_CATALOG_CACHE_URL}?logoBase=${encodeURIComponent(normalizedLogoBase)}`,
+		`${MODEL_CATALOG_CACHE_URL}?logoBase=${encodeURIComponent(logoBase?.toString() ?? "")}`,
 		{ method: "GET" },
 	);
 
@@ -132,7 +120,9 @@ export async function fetchAvailableModels(options: {
 				pricing: input !== null && output !== null ? { input, output } : null,
 				reasoning: [...new Set(reasoningLevels)],
 				provider,
-				logoUrl: buildLogoUrl(normalizedLogoBase, provider),
+				logoUrl: logoBase
+					? new URL(`logos/${encodeURIComponent(provider.toLowerCase())}.svg`, logoBase).toString()
+					: null,
 			};
 		});
 

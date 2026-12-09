@@ -17,7 +17,18 @@ interface UserRow {
 const USER_COLUMNS =
 	"uid, email, display_name, photo_url, phone_number, provider, email_verified, is_anonymous, created_at, updated_at, last_seen_at";
 
+const ENSURE_USER_SQL =
+	"INSERT OR IGNORE INTO users (uid, provider, email_verified, is_anonymous, created_at, updated_at, last_seen_at) VALUES (?, 'unknown', 0, 0, ?, ?, ?)";
+
 const UPSERT_USER_SQL = `INSERT INTO users (${USER_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(uid) DO UPDATE SET email = excluded.email, display_name = excluded.display_name, photo_url = excluded.photo_url, phone_number = excluded.phone_number, provider = excluded.provider, email_verified = excluded.email_verified, is_anonymous = excluded.is_anonymous, updated_at = excluded.updated_at, last_seen_at = excluded.last_seen_at RETURNING ${USER_COLUMNS}`;
+
+export function ensureUserStatement(
+	db: D1Database,
+	userId: string,
+	at: number,
+): D1PreparedStatement {
+	return db.prepare(ENSURE_USER_SQL).bind(userId, at, at, at);
+}
 
 export async function upsertUser(db: D1Database, user: AuthUser): Promise<SyncedUser> {
 	const now = Date.now();

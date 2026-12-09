@@ -3,7 +3,6 @@ import { REQUEST_TIMEOUT_MS, type BillingConfig, type RevenueCatConfig } from ".
 import { logEvent } from "../logger.ts";
 
 const REVENUECAT_BASE_URL = "https://api.revenuecat.com/v2";
-const MAX_FALLBACK_DEDUCTION_ATTEMPTS = 3;
 
 const coinBalancesSchema = z.object({
 	items: z.array(
@@ -13,6 +12,11 @@ const coinBalancesSchema = z.object({
 			balance: z.number(),
 		}),
 	),
+});
+
+const revenueCatErrorSchema = z.object({
+	type: z.string().optional(),
+	message: z.string().optional(),
 });
 
 const stepMetadataSchema = z.object({
@@ -31,6 +35,21 @@ interface Usage {
 
 async function readErrorText(response: Response): Promise<string> {
 	return (await response.text()).slice(0, 500);
+}
+
+function parseRevenueCatError(errorText: string): { type: string; message: string } {
+	try {
+		const parsed = revenueCatErrorSchema.safeParse(JSON.parse(errorText));
+		if (parsed.success) {
+			return {
+				type: (parsed.data.type ?? "").toLowerCase(),
+				message: (parsed.data.message ?? "").toLowerCase(),
+			};
+		}
+	} catch {
+		return { type: "", message: errorText.toLowerCase() };
+	}
+	return { type: "", message: errorText.toLowerCase() };
 }
 
 function requestRevenueCat(
@@ -78,13 +97,15 @@ export async function getUserUsage(config: RevenueCatConfig, uid: string): Promi
 	);
 	if (response.status === 404) {
 		const errorText = await readErrorText(response);
-		if (errorText.toLowerCase().includes("customer")) {
+		const parsedError = parseRevenueCatError(errorText);
+		if (
+			parsedError.type === "resource_not_found" &&
+			parsedError.message.includes("customer") &&
+			!parsedError.message.includes("project")
+		) {
 			return { synced: false, balance: 0, balances: [] };
 		}
-		logEvent("error", "revenuecat_not_found", {
-			uid,
-			error: errorText,
-		});
+		logEvent("error", "revenuecat_not_found", { uid, error: errorText });
 		throw new Error(`revenueCat balance lookup 404: ${errorText}`);
 	}
 	if (!response.ok) {
@@ -107,17 +128,13 @@ export async function getUserUsage(config: RevenueCatConfig, uid: string): Promi
 	return { synced: true, balance, balances };
 }
 
-export async function getUserCoinBalance(config: RevenueCatConfig, uid: string): Promise<number> {
-	return (await getUserUsage(config, uid)).balance;
-}
-
 export async function deductCoinsOrThrow(
 	config: BillingConfig,
 	uid: string,
 	gatewayCostUsd: number,
 	idempotencyKey: string,
 ): Promise<void> {
-	if (gatewayCostUsd <= 0) {
+	if (!Number.isFinite(gatewayCostUsd) || gatewayCostUsd <= 0) {
 		return;
 	}
 
@@ -128,40 +145,45 @@ export async function deductCoinsOrThrow(
 
 	const response = await postCoinDeduction(config, uid, coinsToCharge, idempotencyKey);
 	if (response.status === 422) {
-		await response.body?.cancel();
-		for (let attempt = 1; attempt <= MAX_FALLBACK_DEDUCTION_ATTEMPTS; attempt += 1) {
-			const currentBalance = await getUserCoinBalance(config, uid);
-			const chargedCoins = Math.min(coinsToCharge, currentBalance);
-
-			if (chargedCoins > 0) {
-				const fallbackResponse = await postCoinDeduction(
-					config,
-					uid,
-					chargedCoins,
-					`${idempotencyKey}:fallback:${chargedCoins}`,
-				);
-				if (fallbackResponse.status === 422 && attempt < MAX_FALLBACK_DEDUCTION_ATTEMPTS) {
-					await fallbackResponse.body?.cancel();
-					continue;
-				}
-				if (!fallbackResponse.ok) {
-					throw new Error(
-						`fallback deduction ${fallbackResponse.status}: ${await readErrorText(fallbackResponse)}`,
-					);
-				}
-				await fallbackResponse.body?.cancel();
-			}
-
-			logEvent("warn", "billing_shortfall", {
-				uid,
-				requestedCoins: coinsToCharge,
-				chargedCoins,
-				shortfallCoins: coinsToCharge - chargedCoins,
-				balance: Math.max(0, currentBalance - chargedCoins),
-				gatewayCostUsd,
-			});
-			return;
+		const errorText = await readErrorText(response);
+		const parsedError = parseRevenueCatError(errorText);
+		const isInsufficientBalance =
+			parsedError.message.includes("balance") ||
+			parsedError.message.includes("insufficient") ||
+			parsedError.message.includes("negative");
+		if (!isInsufficientBalance) {
+			throw new Error(`deduction 422: ${errorText}`);
 		}
+
+		const usage = await getUserUsage(config, uid);
+		if (!usage.synced || !usage.balances.some((entry) => entry.code === config.coinCode)) {
+			throw new Error(`deduction 422 with missing currency ${config.coinCode}: ${errorText}`);
+		}
+		const chargedCoins = Math.min(coinsToCharge, usage.balance);
+		if (chargedCoins > 0) {
+			const fallbackResponse = await postCoinDeduction(
+				config,
+				uid,
+				chargedCoins,
+				`${idempotencyKey}:fallback`,
+			);
+			if (!fallbackResponse.ok) {
+				throw new Error(
+					`fallback deduction ${fallbackResponse.status}: ${await readErrorText(fallbackResponse)}`,
+				);
+			}
+			await fallbackResponse.body?.cancel();
+		}
+
+		logEvent("warn", "billing_shortfall", {
+			uid,
+			requestedCoins: coinsToCharge,
+			chargedCoins,
+			shortfallCoins: coinsToCharge - chargedCoins,
+			balance: Math.max(0, usage.balance - chargedCoins),
+			gatewayCostUsd,
+		});
+		return;
 	}
 
 	if (!response.ok) {
@@ -171,9 +193,6 @@ export async function deductCoinsOrThrow(
 }
 
 export function extractStepCostUsd(step: { providerMetadata?: unknown }): number {
-	if (step.providerMetadata === undefined) {
-		return 0;
-	}
 	const parsedMetadata = stepMetadataSchema.safeParse(step.providerMetadata);
 	if (!parsedMetadata.success) {
 		logEvent("warn", "missing_gateway_cost", { reason: "invalid_metadata" });

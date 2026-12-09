@@ -71,6 +71,10 @@ export async function handleGetChatMessagesRequest(
 	const { chatId } = await parseJsonBody(request, getChatMessagesBodySchema);
 	const agentStub = await resolveOwnedChatAgent(env, user.uid, chatId);
 	const response = await agentStub.fetch(new Request("https://chat-agent/get-messages"));
+	if (!response.ok) {
+		await response.body?.cancel();
+		throw new AppError("unavailable", "could not load chat messages");
+	}
 	const headers = new Headers(response.headers);
 	headers.set("Cache-Control", "private, no-store");
 	return new Response(response.body, { status: response.status, headers });

@@ -1,13 +1,8 @@
 import { z } from "zod";
 import { AppError } from "../errors.ts";
 import { parseJsonBody } from "../http.ts";
-import { getFileById, insertFile } from "../repositories/chatRepository.ts";
-import {
-	deleteFilesFromR2,
-	fileUrlForId,
-	MAX_FILE_BYTES,
-	storeFileInR2,
-} from "../services/chatMediaService.ts";
+import { getFileById } from "../repositories/chatRepository.ts";
+import { fileUrlForId, MAX_FILE_BYTES, storeFile } from "../services/chatMediaService.ts";
 import type { AuthUser } from "../types/auth.ts";
 
 const downloadFileBodySchema = z.object({
@@ -19,9 +14,12 @@ export async function handleUploadFileRequest(
 	env: Env,
 	user: AuthUser,
 ): Promise<Response> {
-	const contentLength = Number(request.headers.get("Content-Length"));
-	if (Number.isFinite(contentLength) && contentLength > MAX_FILE_BYTES + 64 * 1024) {
-		throw new AppError("invalid-argument", "file exceeds maximum byte size");
+	const rawLength = request.headers.get("Content-Length");
+	if (rawLength !== null) {
+		const contentLength = Number(rawLength);
+		if (Number.isFinite(contentLength) && contentLength > MAX_FILE_BYTES + 64 * 1024) {
+			throw new AppError("invalid-argument", "file exceeds maximum byte size");
+		}
 	}
 
 	let formData: FormData;
@@ -42,22 +40,15 @@ export async function handleUploadFileRequest(
 		throw new AppError("invalid-argument", "file exceeds maximum byte size");
 	}
 
-	const stored = await storeFileInR2({
+	const stored = await storeFile({
+		db: env.DB,
 		filesBucket: env.FILES_BUCKET,
 		uid: user.uid,
-		chatId: null,
 		name: (entry.name || "file").slice(0, 255),
 		mimeType: entry.type || "application/octet-stream",
-		body: entry.stream(),
+		body: entry,
 		size: entry.size,
 	});
-
-	try {
-		await insertFile(env.DB, stored);
-	} catch (error) {
-		await deleteFilesFromR2(env.FILES_BUCKET, [stored]);
-		throw error;
-	}
 
 	return Response.json(
 		{
@@ -88,14 +79,16 @@ export async function handleDownloadFileRequest(
 		throw new AppError("not-found", "file not found");
 	}
 
-	const headers = new Headers({
-		"Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(fileRow.name.toWellFormed())}`,
-		"Cache-Control": "private, no-store",
-		"X-Content-Type-Options": "nosniff",
-		"Content-Length": String(object.size),
-		ETag: object.httpEtag,
-	});
+	const headers = new Headers();
 	object.writeHttpMetadata(headers);
+	headers.set(
+		"Content-Disposition",
+		`attachment; filename*=UTF-8''${encodeURIComponent(fileRow.name.toWellFormed())}`,
+	);
+	headers.set("Cache-Control", "private, no-store");
+	headers.set("X-Content-Type-Options", "nosniff");
+	headers.set("Content-Length", String(object.size));
+	headers.set("ETag", object.httpEtag);
 	if (!headers.has("Content-Type")) {
 		headers.set("Content-Type", "application/octet-stream");
 	}

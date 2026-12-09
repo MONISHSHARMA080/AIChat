@@ -61,6 +61,7 @@ export default {
 						),
 					});
 				case "/agents/chat-agent":
+					assertMethod(request, "GET");
 					return await handleChatAgentRequest(request, env, user);
 				case "/chats":
 					assertMethod(request, "POST");

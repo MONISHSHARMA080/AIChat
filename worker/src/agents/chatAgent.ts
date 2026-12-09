@@ -20,18 +20,22 @@ import {
 import { z } from "zod";
 import { getBillingConfig, requireEnv } from "../env.ts";
 import { logEvent } from "../logger.ts";
-import { deleteUnattachedFiles, saveChatTurn } from "../repositories/chatRepository.ts";
+import {
+	deleteUnattachedFiles,
+	getChatFilesMetadata,
+	saveChatTurn,
+} from "../repositories/chatRepository.ts";
 import {
 	deductCoinsOrThrow,
 	extractStepCostUsd,
-	getUserCoinBalance,
+	getUserUsage,
 } from "../services/billingService.ts";
 import {
-	deleteFilesFromR2,
+	deleteR2Keys,
 	extractFileIdFromUrl,
+	fileR2Key,
 	hydrateModelMessages,
 } from "../services/chatMediaService.ts";
-import type { FileRow } from "../types/chat.ts";
 import { createChatTools } from "./tools.ts";
 
 const AGENT_INSTRUCTIONS =
@@ -47,19 +51,7 @@ const chatRequestBodySchema = z.object({
 		.transform((value) => value ?? undefined),
 });
 
-const fileRowSchema = z.object({
-	id: z.string(),
-	chatId: z.string().nullable(),
-	userId: z.string(),
-	name: z.string(),
-	mimeType: z.string(),
-	size: z.number(),
-	r2Key: z.string(),
-	createdAt: z.number(),
-});
-
 const stringArraySchema = z.array(z.string());
-const fileRowArraySchema = z.array(fileRowSchema);
 
 interface ChatAgentState {
 	chatId: string;
@@ -77,8 +69,7 @@ interface PersistTurnPayload {
 	modelId: string;
 	preview: string;
 	at: number;
-	attachedFileIds: string[];
-	generatedFiles: FileRow[];
+	fileIdsToAttach: string[];
 }
 
 interface ActiveTurn {
@@ -86,7 +77,7 @@ interface ActiveTurn {
 	modelId: string;
 	title: string;
 	attachedFileIds: string[];
-	generatedFiles: FileRow[];
+	generatedFileIds: string[];
 	costUsd: number;
 }
 
@@ -95,7 +86,7 @@ interface ActiveTurnRow {
 	model_id: string;
 	title: string;
 	attached_file_ids: string;
-	generated_files: string;
+	generated_file_ids: string;
 	cost_usd: number;
 }
 
@@ -104,6 +95,15 @@ function getMessageText(message: UIMessage): string {
 		.filter(isTextUIPart)
 		.map((part) => part.text)
 		.join("");
+}
+
+function parseStringArrayJson(raw: string): string[] {
+	try {
+		const parsed = stringArraySchema.safeParse(JSON.parse(raw));
+		return parsed.success ? parsed.data : [];
+	} catch {
+		return [];
+	}
 }
 
 export class ChatAgent extends AIChatAgent<Env, ChatAgentState> {
@@ -122,19 +122,20 @@ export class ChatAgent extends AIChatAgent<Env, ChatAgentState> {
 
 	override async onStart(): Promise<void> {
 		this.ctx.storage.sql.exec(
-			`CREATE TABLE IF NOT EXISTS active_turns (
+			`CREATE TABLE IF NOT EXISTS active_turns_v2 (
 				request_id TEXT PRIMARY KEY,
 				model_id TEXT NOT NULL,
 				title TEXT NOT NULL,
 				attached_file_ids TEXT NOT NULL,
-				generated_files TEXT NOT NULL,
+				generated_file_ids TEXT NOT NULL,
 				cost_usd REAL NOT NULL DEFAULT 0
 			)`,
 		);
-		const { chatId } = this.identity;
+		const { uid, chatId } = this.identity;
 		if (this.state.chatId !== chatId) {
 			this.setState({ chatId });
 		}
+		await this.reconcileStaleTurns(uid);
 	}
 
 	override validateStateChange(_nextState: unknown, source: Connection | "server"): void {
@@ -156,40 +157,55 @@ export class ChatAgent extends AIChatAgent<Env, ChatAgentState> {
 		await saveChatTurn(this.env.DB, payload);
 	}
 
-	private saveActiveTurn(turn: ActiveTurn): void {
-		this.ctx.storage.sql.exec(
-			`INSERT OR REPLACE INTO active_turns (
-				request_id, model_id, title, attached_file_ids, generated_files, cost_usd
-			) VALUES (?, ?, ?, ?, ?, ?)`,
-			turn.requestId,
-			turn.modelId,
-			turn.title,
-			JSON.stringify(turn.attachedFileIds),
-			JSON.stringify(turn.generatedFiles),
-			turn.costUsd,
-		);
+	private async reconcileStaleTurns(uid: string): Promise<void> {
+		const staleRows = this.sql<ActiveTurnRow>`
+			SELECT request_id, model_id, title, attached_file_ids, generated_file_ids, cost_usd
+			FROM active_turns_v2
+		`;
+		for (const row of staleRows) {
+			const generatedFileIds = parseStringArrayJson(row.generated_file_ids);
+			if (row.cost_usd > 0) {
+				await this.queue(
+					"deductTurnCoins",
+					{ gatewayCostUsd: row.cost_usd, idempotencyKey: row.request_id },
+					{ id: row.request_id, retry: QUEUE_RETRY_OPTIONS },
+				);
+			}
+			await this.cleanupGeneratedFiles(uid, generatedFileIds);
+			this.ctx.storage.sql.exec("DELETE FROM active_turns_v2 WHERE request_id = ?", row.request_id);
+		}
 	}
 
-	private consumeActiveTurn(requestId: string): ActiveTurn | null {
+	private async cleanupGeneratedFiles(uid: string, fileIds: readonly string[]): Promise<void> {
+		if (fileIds.length === 0) {
+			return;
+		}
+		await Promise.all([
+			deleteR2Keys(
+				this.env.FILES_BUCKET,
+				fileIds.map((fileId) => fileR2Key(uid, fileId)),
+			),
+			deleteUnattachedFiles(this.env.DB, uid, fileIds),
+		]);
+	}
+
+	private readActiveTurn(requestId: string): ActiveTurn | null {
 		const rows = this.sql<ActiveTurnRow>`
-			SELECT request_id, model_id, title, attached_file_ids, generated_files, cost_usd
-			FROM active_turns
+			SELECT request_id, model_id, title, attached_file_ids, generated_file_ids, cost_usd
+			FROM active_turns_v2
 			WHERE request_id = ${requestId}
 			LIMIT 1
 		`;
-		this.ctx.storage.sql.exec("DELETE FROM active_turns WHERE request_id = ?", requestId);
 		const row = rows[0];
 		if (!row) {
 			return null;
 		}
-		const attached = stringArraySchema.safeParse(JSON.parse(row.attached_file_ids));
-		const generated = fileRowArraySchema.safeParse(JSON.parse(row.generated_files));
 		return {
 			requestId: row.request_id,
 			modelId: row.model_id,
 			title: row.title,
-			attachedFileIds: attached.success ? attached.data : [],
-			generatedFiles: generated.success ? generated.data : [],
+			attachedFileIds: parseStringArrayJson(row.attached_file_ids),
+			generatedFileIds: parseStringArrayJson(row.generated_file_ids),
 			costUsd: row.cost_usd,
 		};
 	}
@@ -200,17 +216,17 @@ export class ChatAgent extends AIChatAgent<Env, ChatAgentState> {
 	): Promise<Response> {
 		const parsedBody = chatRequestBodySchema.safeParse(options?.body ?? {});
 		if (!parsedBody.success) {
-			throw new Error("model is required");
+			throw new Error("invalid request body");
+		}
+		if (!options?.requestId) {
+			throw new Error("requestId is required");
 		}
 		const { model, reasoning } = parsedBody.data;
 		const { uid, chatId } = this.identity;
 
 		const billingConfig = getBillingConfig(this.env);
 		const gatewayApiKey = requireEnv(this.env.AI_GATEWAY_API_KEY, "AI_GATEWAY_API_KEY");
-		const [coinBalance, hydratedMessages] = await Promise.all([
-			getUserCoinBalance(billingConfig, uid),
-			hydrateModelMessages(this.messages, this.env.FILES_BUCKET, uid),
-		]);
+		const coinBalance = (await getUserUsage(billingConfig, uid)).balance;
 		if (coinBalance <= 0) {
 			throw new Error("insufficient credits");
 		}
@@ -225,17 +241,26 @@ export class ChatAgent extends AIChatAgent<Env, ChatAgentState> {
 			),
 		].slice(0, MAX_ATTACHED_FILES_PER_TURN);
 
+		const chatFiles = await getChatFilesMetadata(this.env.DB, uid, chatId, attachedFileIds);
+		const allowedFileIds = new Set(chatFiles.map((file) => file.id));
+		const hydratedMessages = await hydrateModelMessages(
+			this.messages,
+			this.env.FILES_BUCKET,
+			uid,
+			allowedFileIds,
+		);
+
 		const userText = latestUserMessage ? getMessageText(latestUserMessage) : "";
 		const firstLine = userText
 			.split("\n")
 			.map((line) => line.trim())
 			.find((line) => line.length > 0);
 		const turn: ActiveTurn = {
-			requestId: options?.requestId ?? crypto.randomUUID(),
+			requestId: options.requestId,
 			modelId: model,
 			title: (firstLine || "New chat").slice(0, 48),
 			attachedFileIds,
-			generatedFiles: [],
+			generatedFileIds: [],
 			costUsd: 0,
 		};
 
@@ -247,7 +272,7 @@ export class ChatAgent extends AIChatAgent<Env, ChatAgentState> {
 			gatewayApiKey,
 			availableBudgetUsd: coinBalance * billingConfig.usdPerCoin,
 			reasoning,
-			abortSignal: options?.abortSignal,
+			abortSignal: options.abortSignal,
 		});
 	}
 
@@ -261,18 +286,18 @@ export class ChatAgent extends AIChatAgent<Env, ChatAgentState> {
 		reasoning: z.infer<typeof chatRequestBodySchema>["reasoning"];
 		abortSignal?: AbortSignal;
 	}): Promise<Response> {
-		this.saveActiveTurn(params.turn);
 		const tools = createChatTools({
 			db: this.env.DB,
 			filesBucket: this.env.FILES_BUCKET,
 			uid: params.uid,
 			chatId: params.chatId,
 			attachedFileIds: params.turn.attachedFileIds,
-			generatedFiles: params.turn.generatedFiles,
+			generatedFileIds: params.turn.generatedFileIds,
+			abortSignal: params.abortSignal,
 			onGeneratedFile: () => {
 				this.ctx.storage.sql.exec(
-					"UPDATE active_turns SET generated_files = ? WHERE request_id = ?",
-					JSON.stringify(params.turn.generatedFiles),
+					"UPDATE active_turns_v2 SET generated_file_ids = ? WHERE request_id = ?",
+					JSON.stringify(params.turn.generatedFileIds),
 					params.turn.requestId,
 				);
 			},
@@ -298,12 +323,24 @@ export class ChatAgent extends AIChatAgent<Env, ChatAgentState> {
 			onStepEnd: (step) => {
 				params.turn.costUsd += extractStepCostUsd(step);
 				this.ctx.storage.sql.exec(
-					"UPDATE active_turns SET cost_usd = ? WHERE request_id = ?",
+					"UPDATE active_turns_v2 SET cost_usd = ? WHERE request_id = ?",
 					params.turn.costUsd,
 					params.turn.requestId,
 				);
 			},
 		});
+
+		this.ctx.storage.sql.exec(
+			`INSERT OR REPLACE INTO active_turns_v2 (
+				request_id, model_id, title, attached_file_ids, generated_file_ids, cost_usd
+			) VALUES (?, ?, ?, ?, ?, ?)`,
+			params.turn.requestId,
+			params.turn.modelId,
+			params.turn.title,
+			JSON.stringify(params.turn.attachedFileIds),
+			JSON.stringify(params.turn.generatedFileIds),
+			params.turn.costUsd,
+		);
 
 		return createUIMessageStreamResponse({
 			stream: toUIMessageStream({
@@ -323,65 +360,63 @@ export class ChatAgent extends AIChatAgent<Env, ChatAgentState> {
 	}
 
 	protected override async onChatResponse(result: ChatResponseResult): Promise<void> {
-		const turn = this.consumeActiveTurn(result.requestId);
+		const turn = this.readActiveTurn(result.requestId);
 		if (!turn) {
 			return;
 		}
 
 		const { uid, chatId } = this.identity;
-		if (turn.costUsd > 0) {
-			try {
+		if (result.status !== "completed") {
+			if (turn.costUsd > 0) {
 				await this.queue(
 					"deductTurnCoins",
 					{ gatewayCostUsd: turn.costUsd, idempotencyKey: result.requestId },
 					{ id: result.requestId, retry: QUEUE_RETRY_OPTIONS },
 				);
-			} catch (error) {
-				logEvent("error", "billing_queue_failed", {
-					uid,
-					chatId,
-					error: error instanceof Error ? error.message : String(error),
-				});
 			}
-		}
-
-		if (result.status !== "completed") {
-			await Promise.all([
-				deleteFilesFromR2(this.env.FILES_BUCKET, turn.generatedFiles),
-				deleteUnattachedFiles(
-					this.env.DB,
-					uid,
-					turn.generatedFiles.map((file) => file.id),
-				),
-			]);
+			await this.cleanupGeneratedFiles(uid, turn.generatedFileIds);
+			this.ctx.storage.sql.exec(
+				"DELETE FROM active_turns_v2 WHERE request_id = ?",
+				result.requestId,
+			);
 			return;
 		}
 
 		const preview =
 			getMessageText(result.message).slice(0, 200) ||
-			(turn.generatedFiles.length > 0 ? "[file]" : "");
+			(turn.generatedFileIds.length > 0 ? "[file]" : "");
+		const persistPayload: PersistTurnPayload = {
+			userId: uid,
+			chatId,
+			title: turn.title,
+			modelId: turn.modelId,
+			preview,
+			at: Date.now(),
+			fileIdsToAttach: [...new Set([...turn.attachedFileIds, ...turn.generatedFileIds])],
+		};
 
 		try {
-			await this.queue(
-				"persistChatTurn",
-				{
-					userId: uid,
-					chatId,
-					title: turn.title,
-					modelId: turn.modelId,
-					preview,
-					at: Date.now(),
-					attachedFileIds: turn.attachedFileIds,
-					generatedFiles: turn.generatedFiles,
-				},
-				{ id: `persist:${result.requestId}`, retry: QUEUE_RETRY_OPTIONS },
-			);
+			await saveChatTurn(this.env.DB, persistPayload);
 		} catch (error) {
-			logEvent("error", "chat_turn_queue_failed", {
+			logEvent("warn", "chat_turn_inline_save_failed", {
 				uid,
 				chatId,
 				error: error instanceof Error ? error.message : String(error),
 			});
+			await this.queue("persistChatTurn", persistPayload, {
+				id: `persist:${result.requestId}`,
+				retry: QUEUE_RETRY_OPTIONS,
+			});
 		}
+
+		if (turn.costUsd > 0) {
+			await this.queue(
+				"deductTurnCoins",
+				{ gatewayCostUsd: turn.costUsd, idempotencyKey: result.requestId },
+				{ id: result.requestId, retry: QUEUE_RETRY_OPTIONS },
+			);
+		}
+
+		this.ctx.storage.sql.exec("DELETE FROM active_turns_v2 WHERE request_id = ?", result.requestId);
 	}
 }

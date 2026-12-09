@@ -1,21 +1,16 @@
 import { tool } from "ai";
 import { z } from "zod";
+import { getChatFileById, getChatFilesMetadata } from "../repositories/chatRepository.ts";
 import {
-	getChatFileById,
-	getChatFilesMetadata,
-	insertFile,
-} from "../repositories/chatRepository.ts";
-import {
-	deleteFilesFromR2,
 	fileUrlForId,
 	isReadableTextMediaType,
 	MAX_FILE_BYTES,
 	MAX_READABLE_TEXT_CHARS,
-	storeFileInR2,
+	storeFile,
 } from "../services/chatMediaService.ts";
-import type { FileRow } from "../types/chat.ts";
 
 const MAX_GENERATED_FILES_PER_TURN = 10;
+const TEXT_ENCODER = new TextEncoder();
 
 interface ChatToolContext {
 	db: D1Database;
@@ -23,8 +18,9 @@ interface ChatToolContext {
 	uid: string;
 	chatId: string;
 	attachedFileIds: readonly string[];
-	generatedFiles: FileRow[];
-	onGeneratedFile: (file: FileRow) => void;
+	generatedFileIds: string[];
+	onGeneratedFile: (fileId: string) => void;
+	abortSignal?: AbortSignal;
 }
 
 function createListChatFilesTool(context: ChatToolContext) {
@@ -32,26 +28,23 @@ function createListChatFilesTool(context: ChatToolContext) {
 		description: "List files uploaded or generated in this chat session.",
 		inputSchema: z.object({}),
 		execute: async () => {
+			const pendingIds = [...new Set([...context.attachedFileIds, ...context.generatedFileIds])];
 			const savedFiles = await getChatFilesMetadata(
 				context.db,
 				context.uid,
 				context.chatId,
-				context.attachedFileIds,
+				pendingIds,
 			);
-			const filesById = new Map(
-				[...savedFiles, ...context.generatedFiles].map((file) => [
-					file.id,
-					{
-						id: file.id,
-						name: file.name,
-						mimeType: file.mimeType,
-						size: file.size,
-						url: fileUrlForId(file.id),
-						createdAt: file.createdAt,
-					},
-				]),
-			);
-			return { files: [...filesById.values()] };
+			return {
+				files: savedFiles.map((file) => ({
+					id: file.id,
+					name: file.name,
+					mimeType: file.mimeType,
+					size: file.size,
+					url: fileUrlForId(file.id),
+					createdAt: file.createdAt,
+				})),
+			};
 		},
 	});
 }
@@ -63,15 +56,14 @@ function createReadChatFileTool(context: ChatToolContext) {
 			fileId: z.string().min(1),
 		}),
 		execute: async ({ fileId }) => {
-			const file =
-				context.generatedFiles.find((entry) => entry.id === fileId) ??
-				(await getChatFileById(
-					context.db,
-					context.uid,
-					context.chatId,
-					fileId,
-					context.attachedFileIds,
-				));
+			const pendingIds = [...new Set([...context.attachedFileIds, ...context.generatedFileIds])];
+			const file = await getChatFileById(
+				context.db,
+				context.uid,
+				context.chatId,
+				fileId,
+				pendingIds,
+			);
 			if (!file) {
 				return { found: false, error: "file not found" };
 			}
@@ -111,6 +103,7 @@ function createReadChatFileTool(context: ChatToolContext) {
 }
 
 function createTextFileTool(context: ChatToolContext) {
+	let reservedCount = context.generatedFileIds.length;
 	return tool({
 		description:
 			"Create a downloadable text, markdown, JSON, CSV, or code file to include in the assistant response.",
@@ -120,43 +113,45 @@ function createTextFileTool(context: ChatToolContext) {
 			content: z.string().min(1),
 		}),
 		execute: async ({ name, mimeType, content }) => {
-			if (context.generatedFiles.length >= MAX_GENERATED_FILES_PER_TURN) {
+			if (context.abortSignal?.aborted) {
+				return { created: false, error: "turn cancelled" };
+			}
+			if (reservedCount >= MAX_GENERATED_FILES_PER_TURN) {
 				return { created: false, error: "maximum generated file limit reached" };
 			}
 			if (!isReadableTextMediaType(mimeType)) {
 				return { created: false, error: "mimeType must be a text media type" };
 			}
-			const encoded = new TextEncoder().encode(content);
+			const encoded = TEXT_ENCODER.encode(content);
 			if (encoded.byteLength > MAX_FILE_BYTES) {
 				return { created: false, error: "file exceeds maximum byte size" };
 			}
 
-			const generatedFile = await storeFileInR2({
-				filesBucket: context.filesBucket,
-				uid: context.uid,
-				chatId: null,
-				name,
-				mimeType,
-				fallbackMimeType: "text/plain",
-				body: encoded,
-				size: encoded.byteLength,
-			});
+			reservedCount += 1;
 			try {
-				await insertFile(context.db, generatedFile);
+				const generatedFile = await storeFile({
+					db: context.db,
+					filesBucket: context.filesBucket,
+					uid: context.uid,
+					name,
+					mimeType,
+					body: encoded,
+					size: encoded.byteLength,
+				});
+				context.generatedFileIds.push(generatedFile.id);
+				context.onGeneratedFile(generatedFile.id);
+				return {
+					created: true,
+					id: generatedFile.id,
+					name: generatedFile.name,
+					mimeType: generatedFile.mimeType,
+					size: generatedFile.size,
+					url: fileUrlForId(generatedFile.id),
+				};
 			} catch (error) {
-				await deleteFilesFromR2(context.filesBucket, [generatedFile]);
+				reservedCount -= 1;
 				throw error;
 			}
-			context.generatedFiles.push(generatedFile);
-			context.onGeneratedFile(generatedFile);
-			return {
-				created: true,
-				id: generatedFile.id,
-				name: generatedFile.name,
-				mimeType: generatedFile.mimeType,
-				size: generatedFile.size,
-				url: fileUrlForId(generatedFile.id),
-			};
 		},
 	});
 }

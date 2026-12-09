@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { isFileUIPart, type UIMessage } from "ai";
 import { logEvent } from "../logger.ts";
+import { insertFile } from "../repositories/chatRepository.ts";
 import type { FileRow } from "../types/chat.ts";
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -25,6 +26,10 @@ export function fileUrlForId(fileId: string): string {
 	return `${FILE_URL_PREFIX}${fileId}`;
 }
 
+export function fileR2Key(uid: string, fileId: string): string {
+	return `users/${uid}/files/${fileId}`;
+}
+
 export function extractFileIdFromUrl(url: string): string | null {
 	if (!url.startsWith(FILE_URL_PREFIX)) {
 		return null;
@@ -36,29 +41,41 @@ export function extractFileIdFromUrl(url: string): string | null {
 	return fileId;
 }
 
-export async function storeFileInR2(input: {
+function sanitizeMimeType(rawMimeType: string): string {
+	const base = rawMimeType.split(";")[0].trim().toLowerCase();
+	const parts = base.split("/");
+	if (
+		parts.length === 2 &&
+		parts[0].length > 0 &&
+		parts[1].length > 0 &&
+		!base.includes(" ") &&
+		!base.includes("\r") &&
+		!base.includes("\n")
+	) {
+		return base;
+	}
+	return "application/octet-stream";
+}
+
+export async function storeFile(input: {
+	db: D1Database;
 	filesBucket: R2Bucket;
 	uid: string;
-	chatId: string | null;
 	name: string;
 	mimeType: string;
-	body: ReadableStream | Uint8Array;
+	body: Blob | Uint8Array;
 	size: number;
-	fallbackMimeType?: string;
 }): Promise<FileRow> {
-	const trimmedMime = input.mimeType.trim();
-	const safeMimeType = trimmedMime.includes("/")
-		? trimmedMime
-		: (input.fallbackMimeType ?? "application/octet-stream");
+	const safeMimeType = sanitizeMimeType(input.mimeType);
 	const fileName = input.name.trim() || "file";
 	const fileId = crypto.randomUUID();
-	const r2Key = `users/${input.uid}/files/${fileId}`;
+	const r2Key = fileR2Key(input.uid, fileId);
 	await input.filesBucket.put(r2Key, input.body, {
 		httpMetadata: { contentType: safeMimeType },
 	});
-	return {
+	const row: FileRow = {
 		id: fileId,
-		chatId: input.chatId,
+		chatId: null,
 		userId: input.uid,
 		name: fileName,
 		mimeType: safeMimeType,
@@ -66,20 +83,28 @@ export async function storeFileInR2(input: {
 		r2Key,
 		createdAt: Date.now(),
 	};
+	try {
+		await insertFile(input.db, row);
+	} catch (error) {
+		await deleteR2Keys(input.filesBucket, [r2Key]);
+		throw error;
+	}
+	return row;
 }
 
-export async function deleteFilesFromR2(
+export async function deleteR2Keys(
 	filesBucket: R2Bucket,
-	files: readonly FileRow[],
+	r2Keys: readonly string[],
 ): Promise<void> {
-	if (files.length === 0) {
+	if (r2Keys.length === 0) {
 		return;
 	}
 	try {
-		await filesBucket.delete(files.map((file) => file.r2Key));
+		await filesBucket.delete([...r2Keys]);
 	} catch (error) {
 		logEvent("error", "r2_cleanup_failed", {
-			count: files.length,
+			count: r2Keys.length,
+			r2Keys: [...r2Keys],
 			error: error instanceof Error ? error.message : String(error),
 		});
 	}
@@ -97,50 +122,58 @@ async function loadHydratedFiles(
 	const fetched = await Promise.all(
 		fileIds.map(async (fileId) => ({
 			fileId,
-			object: await filesBucket.get(`users/${uid}/files/${fileId}`),
+			object: await filesBucket.get(fileR2Key(uid, fileId)),
 		})),
 	);
 
 	const hydrated = new Map<string, HydratedFile>();
+	const consumed = new Set<string>();
 	let remainingBytes = MAX_HYDRATED_TOTAL_BYTES;
 
-	for (const { fileId, object } of fetched) {
-		if (!object) continue;
-		const mimeType = object.httpMetadata?.contentType ?? "application/octet-stream";
-		const normalizedMime = mimeType.split(";")[0].trim().toLowerCase();
-		const isMultimodal =
-			(normalizedMime.startsWith("image/") && normalizedMime !== "image/svg+xml") ||
-			normalizedMime === "application/pdf" ||
-			normalizedMime.startsWith("audio/");
+	try {
+		for (const { fileId, object } of fetched) {
+			if (!object) continue;
+			const mimeType = object.httpMetadata?.contentType ?? "application/octet-stream";
+			const normalizedMime = mimeType.split(";")[0].trim().toLowerCase();
+			const isMultimodal =
+				(normalizedMime.startsWith("image/") && normalizedMime !== "image/svg+xml") ||
+				normalizedMime === "application/pdf" ||
+				normalizedMime.startsWith("audio/");
 
-		if (object.size > MAX_FILE_BYTES || object.size > remainingBytes) {
-			await object.body.cancel();
-			continue;
-		}
-		if (isReadableTextMediaType(mimeType)) {
-			if (object.size <= MAX_INLINE_TEXT_BYTES) {
-				remainingBytes -= object.size;
-				hydrated.set(fileId, {
-					kind: "inline-text",
-					mimeType,
-					content: (await object.text()).toWellFormed(),
-				});
-			} else {
-				await object.body.cancel();
+			if (object.size > MAX_FILE_BYTES || object.size > remainingBytes) {
+				continue;
 			}
-			continue;
+			if (isReadableTextMediaType(mimeType)) {
+				if (object.size <= MAX_INLINE_TEXT_BYTES) {
+					remainingBytes -= object.size;
+					consumed.add(fileId);
+					hydrated.set(fileId, {
+						kind: "inline-text",
+						mimeType,
+						content: (await object.text()).toWellFormed(),
+					});
+				}
+				continue;
+			}
+			if (isMultimodal) {
+				remainingBytes -= object.size;
+				consumed.add(fileId);
+				const base64 = Buffer.from(await object.arrayBuffer()).toString("base64");
+				hydrated.set(fileId, {
+					kind: "data-url",
+					mimeType,
+					url: `data:${mimeType};base64,${base64}`,
+				});
+			}
 		}
-		if (isMultimodal) {
-			remainingBytes -= object.size;
-			const base64 = Buffer.from(await object.arrayBuffer()).toString("base64");
-			hydrated.set(fileId, {
-				kind: "data-url",
-				mimeType,
-				url: `data:${mimeType};base64,${base64}`,
-			});
-			continue;
-		}
-		await object.body.cancel();
+	} finally {
+		await Promise.all(
+			fetched.map(async ({ fileId, object }) => {
+				if (object && !consumed.has(fileId)) {
+					await object.body.cancel().catch(() => undefined);
+				}
+			}),
+		);
 	}
 
 	return hydrated;
@@ -150,6 +183,7 @@ export async function hydrateModelMessages(
 	messages: readonly UIMessage[],
 	filesBucket: R2Bucket,
 	uid: string,
+	allowedFileIds: ReadonlySet<string>,
 ): Promise<UIMessage[]> {
 	const recentStart = Math.max(0, messages.length - 5);
 	const recentIds = new Set<string>();
@@ -158,7 +192,7 @@ export async function hydrateModelMessages(
 			if (recentIds.size >= 4) break;
 			if (!isFileUIPart(part)) continue;
 			const fileId = extractFileIdFromUrl(part.url);
-			if (fileId) recentIds.add(fileId);
+			if (fileId && allowedFileIds.has(fileId)) recentIds.add(fileId);
 		}
 	}
 
