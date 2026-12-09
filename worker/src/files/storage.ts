@@ -1,15 +1,15 @@
 import { Buffer } from "node:buffer";
 import { isFileUIPart, type UIMessage } from "ai";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import { queryD1 } from "../platform/d1.ts";
 import { CloudflareEnv } from "../platform/env.ts";
-import { InternalError } from "../platform/errors.ts";
+import { errorMessage, InternalError } from "../platform/errors.ts";
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_READABLE_TEXT_CHARS = 24_000;
+export const FILE_COLUMNS = "id, chatId, userId, name, mimeType, size, r2Key, createdAt";
 
 const FILE_URL_PREFIX = "/files/";
-const FILE_COLUMNS = "id, chatId, userId, name, mimeType, size, r2Key, createdAt";
 const INSERT_FILE_SQL = `INSERT INTO files (${FILE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
 
 export interface FileRow {
@@ -58,22 +58,24 @@ export function extractFileIdFromUrl(url: string): string | null {
 	return fileId;
 }
 
+export function prepareInsertFileStatement(db: D1Database, file: FileRow): D1PreparedStatement {
+	return db
+		.prepare(INSERT_FILE_SQL)
+		.bind(
+			file.id,
+			file.chatId,
+			file.userId,
+			file.name,
+			file.mimeType,
+			file.size,
+			file.r2Key,
+			file.createdAt,
+		);
+}
+
 export const insertFile = Effect.fn("insertFile")(function* (file: FileRow) {
 	const env = yield* CloudflareEnv;
-	yield* queryD1("insertFile", () =>
-		env.DB.prepare(INSERT_FILE_SQL)
-			.bind(
-				file.id,
-				file.chatId,
-				file.userId,
-				file.name,
-				file.mimeType,
-				file.size,
-				file.r2Key,
-				file.createdAt,
-			)
-			.run(),
-	);
+	yield* queryD1("insertFile", () => prepareInsertFileStatement(env.DB, file).run());
 });
 
 export const getFileById = Effect.fn("getFileById")(function* (userId: string, fileId: string) {
@@ -100,7 +102,7 @@ export const storeFile = Effect.fn("storeFile")(function* (input: StoreFileInput
 			env.FILES_BUCKET.put(r2Key, input.bytes, {
 				httpMetadata: { contentType: safeMimeType },
 			}),
-		catch: (error) => (error instanceof Error ? error.message : String(error)),
+		catch: errorMessage,
 	}).pipe(
 		Effect.tapError((error) =>
 			Effect.logError("r2_put_failed").pipe(Effect.annotateLogs({ r2Key, error })),
@@ -130,7 +132,7 @@ export const deleteFiles = Effect.fn("deleteFiles")(function* (files: readonly F
 			Effect.logError("r2_cleanup_failed").pipe(
 				Effect.annotateLogs({
 					count: files.length,
-					error: error instanceof Error ? error.message : String(error),
+					error: errorMessage(error),
 				}),
 			),
 		),
@@ -144,7 +146,7 @@ export const getFileObject = Effect.fn("getFileObject")(function* (
 	const env = yield* CloudflareEnv;
 	return yield* Effect.tryPromise({
 		try: () => env.FILES_BUCKET.get(r2Key, options),
-		catch: (error) => (error instanceof Error ? error.message : String(error)),
+		catch: errorMessage,
 	}).pipe(
 		Effect.tapError((error) =>
 			Effect.logError("r2_get_failed").pipe(Effect.annotateLogs({ r2Key, error })),
@@ -181,7 +183,7 @@ export const hydrateModelMessages = Effect.fn("hydrateModelMessages")(function* 
 				const mimeType = object.httpMetadata?.contentType ?? "application/octet-stream";
 				const arrayBuffer = yield* Effect.tryPromise({
 					try: () => object.arrayBuffer(),
-					catch: (error) => (error instanceof Error ? error.message : String(error)),
+					catch: errorMessage,
 				}).pipe(
 					Effect.tapError((error) =>
 						Effect.logError("r2_hydrate_failed").pipe(Effect.annotateLogs({ uid, fileId, error })),
@@ -194,7 +196,7 @@ export const hydrateModelMessages = Effect.fn("hydrateModelMessages")(function* 
 		{ concurrency: "unbounded" },
 	);
 
-	const dataUrls = new Map(entries.filter((entry) => entry !== null));
+	const dataUrls = new Map(entries.filter(Predicate.isNotNull));
 
 	return messages.map((message, index) => ({
 		...message,

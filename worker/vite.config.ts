@@ -58,8 +58,15 @@ export default defineConfig({
 						{
 							patterns: [
 								{
-									group: ["./handlers.ts", "./agent.ts", "./tools.ts", "../index.ts"],
-									message: "Chat repository must not import handlers, tools, agent, or src/index.ts.",
+									group: [
+										"**/handlers.ts",
+										"./agent.ts",
+										"./tools.ts",
+										"../index.ts",
+										"../platform/runtime.ts",
+									],
+									message:
+										"Chat repository must not import handlers, tools, agent, runtime, or src/index.ts.",
 								},
 							],
 						},
@@ -72,8 +79,6 @@ export default defineConfig({
 					"src/billing/**/*.ts",
 					"src/models/**/*.ts",
 					"src/files/storage.ts",
-					"src/chat/agent.ts",
-					"src/chat/tools.ts",
 				],
 				rules: {
 					"no-restricted-imports": [
@@ -81,8 +86,25 @@ export default defineConfig({
 						{
 							patterns: [
 								{
+									group: ["**/handlers.ts", "../index.ts", "../platform/runtime.ts"],
+									message:
+										"Do not import HTTP handlers, runtime entrypoints, or src/index.ts from domain modules.",
+								},
+							],
+						},
+					],
+				},
+			},
+			{
+				files: ["src/chat/agent.ts", "src/chat/tools.ts"],
+				rules: {
+					"no-restricted-imports": [
+						"error",
+						{
+							patterns: [
+								{
 									group: ["**/handlers.ts", "../index.ts"],
-									message: "Do not import HTTP handlers or src/index.ts from domain modules.",
+									message: "Do not import HTTP handlers or src/index.ts from chat agent or tools.",
 								},
 							],
 						},
@@ -97,8 +119,8 @@ export default defineConfig({
 						{
 							patterns: [
 								{
-									group: ["../index.ts"],
-									message: "Feature handlers must not import src/index.ts.",
+									group: ["../index.ts", "../platform/runtime.ts"],
+									message: "Feature handlers must not import src/index.ts or platform/runtime.ts.",
 								},
 							],
 						},

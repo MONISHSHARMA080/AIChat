@@ -20,7 +20,7 @@ import {
 	type UIMessage,
 	type UIMessageChunk,
 } from "ai";
-import { Cause, Effect, Exit, Option, Schema } from "effect";
+import { Cause, Effect, Exit, Option, Predicate, Schema } from "effect";
 import { deductCoins, extractStepCostUsd, getUserUsage } from "../billing/revenuecat.ts";
 import {
 	deleteFiles,
@@ -30,7 +30,9 @@ import {
 } from "../files/storage.ts";
 import { requireEnv } from "../platform/env.ts";
 import {
+	errorMessage,
 	InvalidArgumentError,
+	isAppError,
 	ResourceExhaustedError,
 	UnavailableError,
 	type AppError,
@@ -117,7 +119,7 @@ function createBillingErrorTransform(
 }
 
 export class ChatAgent extends AIChatAgent<Env> {
-	private activeTurn: ActiveTurn | null = null;
+	private activeTurns = new Map<string, ActiveTurn>();
 
 	private get identity(): { uid: string; chatId: string } {
 		const [uid, chatId] = this.name.split(":");
@@ -150,7 +152,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 		const prepared = await runAgentEffect(
 			Effect.gen(function* () {
 				const parsedBody = yield* decodeChatRequestBody(options?.body ?? {}).pipe(
-					Effect.mapError(() => new InvalidArgumentError({ message: "model is required" })),
+					Effect.mapError((error) => new InvalidArgumentError({ message: error.message })),
 				);
 				const gatewayApiKey = yield* requireEnv("AI_GATEWAY_API_KEY");
 				const coinBalance = (yield* getUserUsage(uid)).balance;
@@ -175,7 +177,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 				(latestUserMessage?.parts ?? [])
 					.filter(isFileUIPart)
 					.map((part) => extractFileIdFromUrl(part.url))
-					.filter((id): id is string => id !== null),
+					.filter(Predicate.isNotNull),
 			),
 		];
 
@@ -266,7 +268,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 			},
 		});
 
-		this.activeTurn = params.turn;
+		this.activeTurns.set(params.turn.requestId, params.turn);
 		const stream = toUIMessageStream({
 			stream: result.stream,
 			tools,
@@ -275,9 +277,9 @@ export class ChatAgent extends AIChatAgent<Env> {
 				logErrorSync("chat_stream_error", {
 					uid: params.uid,
 					chatId: params.chatId,
-					error: error instanceof Error ? error.message : String(error),
+					error: errorMessage(error),
 				});
-				return error instanceof Error ? error.message : "An error occurred.";
+				return isAppError(error) ? error.message : "An error occurred.";
 			},
 		}).pipeThrough(createBillingErrorTransform(params.turn));
 		return createUIMessageStreamResponse({ stream });
@@ -290,7 +292,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 		step: GenerateTextStepEndEvent<ToolSet>,
 		turnAbortController: AbortController,
 	): Promise<void> {
-		if (turnAbortController.signal.aborted) {
+		if (turn.billingError !== null) {
 			return;
 		}
 		turn.stepIndex += 1;
@@ -326,7 +328,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 						uid,
 						chatId,
 						stepIndex: turn.stepIndex,
-						error: queueError instanceof Error ? queueError.message : String(queueError),
+						error: errorMessage(queueError),
 					});
 				}
 			}
@@ -342,8 +344,8 @@ export class ChatAgent extends AIChatAgent<Env> {
 	}
 
 	protected override async onChatResponse(result: ChatResponseResult): Promise<void> {
-		const turn = this.activeTurn?.requestId === result.requestId ? this.activeTurn : null;
-		this.activeTurn = null;
+		const turn = this.activeTurns.get(result.requestId) ?? null;
+		this.activeTurns.delete(result.requestId);
 		if (!turn) {
 			return;
 		}

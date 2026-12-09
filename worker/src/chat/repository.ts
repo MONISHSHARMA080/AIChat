@@ -1,14 +1,12 @@
 import { Effect } from "effect";
-import type { FileRow } from "../files/storage.ts";
+import { FILE_COLUMNS, prepareInsertFileStatement, type FileRow } from "../files/storage.ts";
 import { queryD1 } from "../platform/d1.ts";
 import { CloudflareEnv } from "../platform/env.ts";
 
 const CHAT_COLUMNS =
 	"id, userId, title, modelId, createdAt, updatedAt, lastMessageText, lastMessageAt";
-const FILE_COLUMNS = "id, chatId, userId, name, mimeType, size, r2Key, createdAt";
 
 const UPSERT_CHAT_SQL = `INSERT INTO chats (${CHAT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET modelId = excluded.modelId, lastMessageText = excluded.lastMessageText, lastMessageAt = excluded.lastMessageAt, updatedAt = excluded.updatedAt WHERE chats.userId = excluded.userId`;
-const INSERT_FILE_SQL = `INSERT INTO files (${FILE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
 const ATTACH_FILE_SQL =
 	"UPDATE files SET chatId = ? WHERE id = ? AND userId = ? AND chatId IS NULL";
 
@@ -141,18 +139,7 @@ export const saveChatTurn = Effect.fn("saveChatTurn")(function* (input: SaveChat
 		statements.push(env.DB.prepare(ATTACH_FILE_SQL).bind(input.chatId, fileId, input.userId));
 	}
 	for (const file of input.generatedFiles) {
-		statements.push(
-			env.DB.prepare(INSERT_FILE_SQL).bind(
-				file.id,
-				file.chatId,
-				file.userId,
-				file.name,
-				file.mimeType,
-				file.size,
-				file.r2Key,
-				file.createdAt,
-			),
-		);
+		statements.push(prepareInsertFileStatement(env.DB, file));
 	}
 	yield* queryD1("saveChatTurn", () => env.DB.batch(statements));
 });

@@ -54,7 +54,7 @@ export const handleUploadFileRequest = Effect.fn("handleUploadFileRequest")(func
 		bytes,
 	});
 
-	yield* insertFile(stored).pipe(Effect.tapError(() => deleteFiles([stored])));
+	yield* insertFile(stored).pipe(Effect.tapCause(() => deleteFiles([stored])));
 
 	return Response.json(
 		{

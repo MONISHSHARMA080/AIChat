@@ -59,6 +59,22 @@ const ERROR_HTTP_MAP: Record<AppError["_tag"], { code: string; status: number }>
 	InternalError: { code: "internal", status: 500 },
 };
 
+export function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+export function isAppError(error: unknown): error is AppError {
+	return (
+		error instanceof UnauthenticatedError ||
+		error instanceof InvalidArgumentError ||
+		error instanceof NotFoundError ||
+		error instanceof MethodNotAllowedError ||
+		error instanceof ResourceExhaustedError ||
+		error instanceof UnavailableError ||
+		error instanceof InternalError
+	);
+}
+
 export function toErrorResponse(error: AppError): Response {
 	const { code, status } = ERROR_HTTP_MAP[error._tag];
 	return Response.json({ error: { code, message: error.message } }, { status });

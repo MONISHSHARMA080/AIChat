@@ -1,7 +1,7 @@
-import { Effect } from "effect";
-import { createRemoteJWKSet, errors, jwtVerify, type JWTPayload } from "jose";
+import { Effect, Schema } from "effect";
+import { createRemoteJWKSet, errors, jwtVerify } from "jose";
 import { REQUEST_TIMEOUT_MS, requireEnv } from "../platform/env.ts";
-import { UnauthenticatedError, UnavailableError } from "../platform/errors.ts";
+import { errorMessage, UnauthenticatedError, UnavailableError } from "../platform/errors.ts";
 
 const FIREBASE_JWKS_URL =
 	"https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
@@ -19,30 +19,33 @@ export interface AuthUser {
 	isAnonymous: boolean;
 }
 
-interface FirebaseJwtPayload extends JWTPayload {
-	auth_time?: number;
-	email?: string;
-	email_verified?: boolean;
-	name?: string;
-	picture?: string;
-	phone_number?: string;
-	firebase?: {
-		sign_in_provider?: string;
-	};
-}
+const firebaseJwtPayloadSchema = Schema.Struct({
+	sub: Schema.NonEmptyString,
+	iat: Schema.Finite,
+	auth_time: Schema.Finite,
+	email: Schema.optional(Schema.String),
+	email_verified: Schema.optional(Schema.Boolean),
+	name: Schema.optional(Schema.String),
+	picture: Schema.optional(Schema.String),
+	phone_number: Schema.optional(Schema.String),
+	firebase: Schema.optional(
+		Schema.Struct({
+			sign_in_provider: Schema.optional(Schema.String),
+		}),
+	),
+});
+
+const decodeFirebaseJwtPayload = Schema.decodeUnknownEffect(firebaseJwtPayloadSchema);
 
 const firebaseJwks = createRemoteJWKSet(new URL(FIREBASE_JWKS_URL), {
 	timeoutDuration: REQUEST_TIMEOUT_MS,
 	cooldownDuration: JWKS_REFRESH_COOLDOWN_MS,
 });
 
-const verifyFirebaseToken = Effect.fnUntraced(function* (
-	token: string,
-	firebaseProjectId: string,
-): Effect.fn.Return<FirebaseJwtPayload, UnauthenticatedError | UnavailableError> {
-	return yield* Effect.tryPromise({
-		try: async () => {
-			const verified = await jwtVerify<FirebaseJwtPayload>(token, firebaseJwks, {
+const verifyFirebaseToken = Effect.fnUntraced(function* (token: string, firebaseProjectId: string) {
+	const rawPayload = yield* Effect.tryPromise({
+		try: async (): Promise<unknown> => {
+			const verified = await jwtVerify(token, firebaseJwks, {
 				algorithms: ["RS256"],
 				audience: firebaseProjectId,
 				issuer: `https://securetoken.google.com/${firebaseProjectId}`,
@@ -62,9 +65,7 @@ const verifyFirebaseToken = Effect.fnUntraced(function* (
 				error.code === "ERR_JOSE_GENERIC";
 			if (isJwksError) {
 				return Effect.logError("firebase_jwks_error").pipe(
-					Effect.annotateLogs({
-						error: error instanceof Error ? error.message : String(error),
-					}),
+					Effect.annotateLogs({ error: errorMessage(error) }),
 					Effect.andThen(
 						Effect.fail(new UnavailableError({ message: "could not load auth signing keys" })),
 					),
@@ -72,6 +73,10 @@ const verifyFirebaseToken = Effect.fnUntraced(function* (
 			}
 			return Effect.fail(new UnauthenticatedError({ message: "invalid auth token" }));
 		}),
+	);
+
+	return yield* decodeFirebaseJwtPayload(rawPayload).pipe(
+		Effect.mapError(() => new UnauthenticatedError({ message: "invalid auth token" })),
 	);
 });
 
@@ -88,17 +93,10 @@ export const authenticateRequest = Effect.fn("authenticateRequest")(function* (r
 
 	const payload = yield* verifyFirebaseToken(token, firebaseProjectId);
 	const nowSeconds = Math.floor(Date.now() / 1000);
-	const uid = typeof payload.sub === "string" ? payload.sub : "";
-	if (!uid) {
-		return yield* new UnauthenticatedError({ message: "invalid auth token subject" });
-	}
-	if (payload.iat === undefined || payload.iat > nowSeconds + AUTH_CLOCK_SKEW_SECONDS) {
+	if (payload.iat > nowSeconds + AUTH_CLOCK_SKEW_SECONDS) {
 		return yield* new UnauthenticatedError({ message: "invalid auth token issue time" });
 	}
-	if (
-		typeof payload.auth_time !== "number" ||
-		payload.auth_time > nowSeconds + AUTH_CLOCK_SKEW_SECONDS
-	) {
+	if (payload.auth_time > nowSeconds + AUTH_CLOCK_SKEW_SECONDS) {
 		return yield* new UnauthenticatedError({
 			message: "invalid auth token authentication time",
 		});
@@ -106,7 +104,7 @@ export const authenticateRequest = Effect.fn("authenticateRequest")(function* (r
 
 	const provider = payload.firebase?.sign_in_provider ?? "unknown";
 	const authUser: AuthUser = {
-		uid,
+		uid: payload.sub,
 		email: payload.email ?? null,
 		displayName: payload.name ?? null,
 		photoUrl: payload.picture ?? null,

@@ -1,15 +1,29 @@
 import type { ProviderMetadata } from "ai";
 import { Effect, Option, Schema } from "effect";
 import {
-	getBillingConfig,
-	getRevenueCatConfig,
+	CloudflareEnv,
+	parsePositiveNumberEnv,
 	REQUEST_TIMEOUT_MS,
-	type BillingConfig,
-	type RevenueCatConfig,
+	requireEnv,
 } from "../platform/env.ts";
-import { ResourceExhaustedError, UnavailableError } from "../platform/errors.ts";
+import {
+	errorMessage,
+	InternalError,
+	ResourceExhaustedError,
+	UnavailableError,
+} from "../platform/errors.ts";
 
 const REVENUECAT_BASE_URL = "https://api.revenuecat.com/v2";
+
+interface RevenueCatConfig {
+	projectId: string;
+	coinCode: string;
+	secretApiKey: string;
+}
+
+interface BillingConfig extends RevenueCatConfig {
+	usdPerCoin: number;
+}
 
 const coinBalancesSchema = Schema.Struct({
 	items: Schema.Array(
@@ -24,13 +38,12 @@ const coinBalancesSchema = Schema.Struct({
 const stepMetadataSchema = Schema.Struct({
 	gateway: Schema.optional(
 		Schema.Struct({
-			cost: Schema.optional(Schema.Union([Schema.Finite, Schema.String])),
+			cost: Schema.optional(Schema.Union([Schema.Finite, Schema.FiniteFromString])),
 		}),
 	),
 });
 
 const decodeCoinBalances = Schema.decodeUnknownEffect(coinBalancesSchema);
-const decodeCoinBalancesOption = Schema.decodeUnknownOption(coinBalancesSchema);
 const decodeStepMetadataOption = Schema.decodeUnknownOption(stepMetadataSchema);
 
 export interface Usage {
@@ -43,6 +56,31 @@ export interface CoinDeductionResult {
 	chargedCoins: number;
 	remainingBalance: number | null;
 }
+
+const getRevenueCatConfig = Effect.fnUntraced(function* (): Effect.fn.Return<
+	RevenueCatConfig,
+	InternalError,
+	CloudflareEnv
+> {
+	const env = yield* CloudflareEnv;
+	const projectId = yield* requireEnv("REVENUECAT_PROJECT_ID");
+	const secretApiKey = yield* requireEnv("REVENUECAT_SECRET_API_KEY");
+	return {
+		projectId,
+		coinCode: env.REVENUECAT_COIN_CODE?.trim() || "COIN",
+		secretApiKey,
+	};
+});
+
+const getBillingConfig = Effect.fnUntraced(function* (): Effect.fn.Return<
+	BillingConfig,
+	InternalError,
+	CloudflareEnv
+> {
+	const revenueCat = yield* getRevenueCatConfig();
+	const usdPerCoin = yield* parsePositiveNumberEnv("USD_PER_COIN");
+	return { ...revenueCat, usdPerCoin };
+});
 
 function readErrorText(response: Response): Effect.Effect<string> {
 	return Effect.promise(() =>
@@ -76,7 +114,7 @@ const requestRevenueCat = Effect.fnUntraced(function* (
 				},
 				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 			}),
-		catch: (error) => (error instanceof Error ? error.message : String(error)),
+		catch: errorMessage,
 	}).pipe(
 		Effect.tapError((error) =>
 			Effect.logError("revenuecat_request_failed").pipe(Effect.annotateLogs({ path, error })),
@@ -129,11 +167,20 @@ export const getUserUsage = Effect.fn("getUserUsage")(function* (uid: string) {
 
 	const json = yield* Effect.tryPromise({
 		try: (): Promise<unknown> => response.json(),
-		catch: () => new UnavailableError({ message: "balance is temporarily unavailable" }),
-	});
+		catch: errorMessage,
+	}).pipe(
+		Effect.tapError((error) =>
+			Effect.logError("revenuecat_balance_invalid_payload").pipe(
+				Effect.annotateLogs({ uid, error }),
+			),
+		),
+		Effect.mapError(() => new UnavailableError({ message: "balance is temporarily unavailable" })),
+	);
 	const parsed = yield* decodeCoinBalances(json).pipe(
-		Effect.tapError(() =>
-			Effect.logError("revenuecat_balance_invalid_payload").pipe(Effect.annotateLogs({ uid })),
+		Effect.tapError((error) =>
+			Effect.logError("revenuecat_balance_invalid_payload").pipe(
+				Effect.annotateLogs({ uid, error: error.message }),
+			),
 		),
 		Effect.mapError(() => new UnavailableError({ message: "balance is temporarily unavailable" })),
 	);
@@ -225,11 +272,19 @@ export const deductCoins = Effect.fn("deductCoins")(function* (
 		return yield* new UnavailableError({ message: "billing deduction failed" });
 	}
 
-	const parsed = yield* Effect.promise(() =>
-		response.json().then(
-			(body) => decodeCoinBalancesOption(body),
-			() => Option.none(),
+	const parsed = yield* Effect.tryPromise({
+		try: (): Promise<unknown> => response.json(),
+		catch: errorMessage,
+	}).pipe(
+		Effect.flatMap((body) =>
+			decodeCoinBalances(body).pipe(Effect.mapError((error) => error.message)),
 		),
+		Effect.tapError((error) =>
+			Effect.logWarning("revenuecat_deduction_invalid_payload").pipe(
+				Effect.annotateLogs({ uid, idempotencyKey, error }),
+			),
+		),
+		Effect.option,
 	);
 	const updatedEntry = Option.isSome(parsed)
 		? parsed.value.items.find((entry) => entry.currency_code === config.coinCode)
@@ -245,7 +300,6 @@ export function extractStepCostUsd(step: { providerMetadata?: ProviderMetadata }
 	if (Option.isNone(parsedMetadata)) {
 		return 0;
 	}
-	const rawCost = parsedMetadata.value.gateway?.cost;
-	const parsed = typeof rawCost === "number" ? rawCost : Number(rawCost);
-	return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+	const cost = parsedMetadata.value.gateway?.cost;
+	return cost !== undefined && cost > 0 ? cost : 0;
 }

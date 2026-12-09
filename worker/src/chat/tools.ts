@@ -1,4 +1,4 @@
-import { tool } from "ai";
+import { jsonSchema, tool } from "ai";
 import { Effect, Schema } from "effect";
 import {
 	fileUrlForId,
@@ -9,7 +9,7 @@ import {
 	storeFile,
 	type FileRow,
 } from "../files/storage.ts";
-import { InternalError } from "../platform/errors.ts";
+import { errorMessage, InternalError } from "../platform/errors.ts";
 import { runAgentEffect } from "../platform/runtime.ts";
 import { getChatFileById, getChatFilesMetadata } from "./repository.ts";
 
@@ -27,7 +27,22 @@ function toToolInputSchema<S extends Schema.Decoder<unknown>>(schema: S) {
 	return Schema.toStandardJSONSchemaV1(Schema.toStandardSchemaV1(schema));
 }
 
-const listChatFilesInputSchema = toToolInputSchema(Schema.Struct({}));
+const listChatFilesInputSchema = jsonSchema<Record<string, never>>(
+	{
+		type: "object",
+		properties: {},
+		additionalProperties: false,
+	},
+	{
+		validate: (value) =>
+			typeof value === "object" &&
+			value !== null &&
+			!Array.isArray(value) &&
+			Object.keys(value).length === 0
+				? { success: true, value: {} }
+				: { success: false, error: new Error("Expected an empty object") },
+	},
+);
 
 const readChatFileInputSchema = toToolInputSchema(
 	Schema.Struct({
@@ -38,9 +53,7 @@ const readChatFileInputSchema = toToolInputSchema(
 const createTextFileInputSchema = toToolInputSchema(
 	Schema.Struct({
 		name: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
-		mimeType: Schema.NonEmptyString.pipe(
-			Schema.withDecodingDefaultKey(Effect.succeed("text/plain")),
-		),
+		mimeType: Schema.NonEmptyString.pipe(Schema.withDecodingDefault(Effect.succeed("text/plain"))),
 		content: Schema.NonEmptyString,
 	}),
 );
@@ -108,7 +121,7 @@ function createReadChatFileTool(context: ChatToolContext) {
 					}
 					const decoded = yield* Effect.tryPromise({
 						try: () => object.text(),
-						catch: (error) => (error instanceof Error ? error.message : String(error)),
+						catch: errorMessage,
 					}).pipe(
 						Effect.tapError((error) =>
 							Effect.logError("r2_text_read_failed").pipe(Effect.annotateLogs({ fileId, error })),
