@@ -3,6 +3,8 @@ import { logEvent } from "./logger.ts";
 
 export const REQUEST_TIMEOUT_MS = 15_000;
 
+const PLACEHOLDER_REVENUECAT_PROJECT_ID = "proj_replace_me";
+
 export interface RevenueCatConfig {
 	projectId: string;
 	coinCode: string;
@@ -43,8 +45,13 @@ export function getModelCatalogConfig(env: Env): { cacheTtlHours: number; logoBa
 }
 
 export function getRevenueCatConfig(env: Env): RevenueCatConfig {
+	const projectId = requireEnv(env.REVENUECAT_PROJECT_ID, "REVENUECAT_PROJECT_ID");
+	if (projectId === PLACEHOLDER_REVENUECAT_PROJECT_ID) {
+		logEvent("error", "invalid_environment", { invalid: "REVENUECAT_PROJECT_ID" });
+		throw new AppError("internal", "server misconfigured");
+	}
 	return {
-		projectId: requireEnv(env.REVENUECAT_PROJECT_ID, "REVENUECAT_PROJECT_ID"),
+		projectId,
 		coinCode: env.REVENUECAT_COIN_CODE?.trim() || "COIN",
 		secretApiKey: requireEnv(env.REVENUECAT_SECRET_API_KEY, "REVENUECAT_SECRET_API_KEY"),
 	};

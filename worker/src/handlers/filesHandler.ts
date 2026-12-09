@@ -42,14 +42,14 @@ export async function handleUploadFileRequest(
 		throw new AppError("invalid-argument", "file exceeds maximum byte size");
 	}
 
-	const bytes = new Uint8Array(await entry.arrayBuffer());
 	const stored = await storeFileInR2({
 		filesBucket: env.FILES_BUCKET,
 		uid: user.uid,
 		chatId: null,
 		name: (entry.name || "file").slice(0, 255),
 		mimeType: entry.type || "application/octet-stream",
-		bytes,
+		body: entry.stream(),
+		size: entry.size,
 	});
 
 	try {

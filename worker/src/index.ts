@@ -1,13 +1,16 @@
-import { AppError } from "./errors.ts";
-import { handleSyncUserRequest } from "./handlers/authHandler.ts";
-import { handleChatAgentRequest } from "./handlers/chatAgentHandler.ts";
-import { handleListChatsRequest } from "./handlers/chatListHandler.ts";
-import { handleGetChatMessagesRequest } from "./handlers/chatMessagesHandler.ts";
+import { getModelCatalogConfig, getRevenueCatConfig } from "./env.ts";
+import { AppError, resolveOrThrowUnavailable } from "./errors.ts";
+import {
+	handleChatAgentRequest,
+	handleGetChatMessagesRequest,
+	handleListChatsRequest,
+} from "./handlers/chatHandler.ts";
 import { handleDownloadFileRequest, handleUploadFileRequest } from "./handlers/filesHandler.ts";
-import { handleListModelsRequest } from "./handlers/modelsHandler.ts";
-import { handleGetUsageRequest } from "./handlers/usageHandler.ts";
 import { logEvent } from "./logger.ts";
 import { authenticateRequest } from "./middleware/firebaseAuth.ts";
+import { upsertUser } from "./repositories/userRepository.ts";
+import { getUserUsage } from "./services/billingService.ts";
+import { fetchAvailableModels } from "./services/modelCatalogService.ts";
 
 export { ChatAgent } from "./agents/chatAgent.ts";
 
@@ -40,13 +43,23 @@ export default {
 			switch (pathname) {
 				case "/auth/sync":
 					assertMethod(request, "POST");
-					return await handleSyncUserRequest(env, user);
+					return Response.json(await upsertUser(env.DB, user));
 				case "/usage":
 					assertMethod(request, "GET");
-					return await handleGetUsageRequest(env, user);
+					return Response.json(
+						await resolveOrThrowUnavailable(
+							getUserUsage(getRevenueCatConfig(env), user.uid),
+							"balance is temporarily unavailable",
+						),
+					);
 				case "/models":
 					assertMethod(request, "GET");
-					return await handleListModelsRequest(env, ctx);
+					return Response.json({
+						models: await resolveOrThrowUnavailable(
+							fetchAvailableModels({ ...getModelCatalogConfig(env), ctx }),
+							"could not load models",
+						),
+					});
 				case "/agents/chat-agent":
 					return await handleChatAgentRequest(request, env, user);
 				case "/chats":

@@ -4,10 +4,14 @@ const CHAT_COLUMNS =
 	"id, userId, title, modelId, createdAt, updatedAt, lastMessageText, lastMessageAt";
 const FILE_COLUMNS = "id, chatId, userId, name, mimeType, size, r2Key, createdAt";
 
+const ENSURE_USER_SQL =
+	"INSERT OR IGNORE INTO users (uid, provider, email_verified, is_anonymous, created_at, updated_at, last_seen_at) VALUES (?, 'unknown', 0, 0, ?, ?, ?)";
 const UPSERT_CHAT_SQL = `INSERT INTO chats (${CHAT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET modelId = excluded.modelId, lastMessageText = excluded.lastMessageText, lastMessageAt = excluded.lastMessageAt, updatedAt = excluded.updatedAt WHERE chats.userId = excluded.userId`;
 const INSERT_FILE_SQL = `INSERT INTO files (${FILE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+const UPSERT_CHAT_FILE_SQL = `INSERT INTO files (${FILE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET chatId = excluded.chatId WHERE files.userId = excluded.userId`;
 const ATTACH_FILE_SQL =
 	"UPDATE files SET chatId = ? WHERE id = ? AND userId = ? AND chatId IS NULL";
+const DELETE_UNATTACHED_FILE_SQL = "DELETE FROM files WHERE id = ? AND userId = ? AND chatId IS NULL";
 
 export async function getChatById(
 	db: D1Database,
@@ -57,19 +61,35 @@ export async function listChats(
 }
 
 export async function insertFile(db: D1Database, file: FileRow): Promise<void> {
-	await db
-		.prepare(INSERT_FILE_SQL)
-		.bind(
-			file.id,
-			file.chatId,
-			file.userId,
-			file.name,
-			file.mimeType,
-			file.size,
-			file.r2Key,
-			file.createdAt,
-		)
-		.run();
+	const now = file.createdAt;
+	await db.batch([
+		db.prepare(ENSURE_USER_SQL).bind(file.userId, now, now, now),
+		db
+			.prepare(INSERT_FILE_SQL)
+			.bind(
+				file.id,
+				file.chatId,
+				file.userId,
+				file.name,
+				file.mimeType,
+				file.size,
+				file.r2Key,
+				file.createdAt,
+			),
+	]);
+}
+
+export async function deleteUnattachedFiles(
+	db: D1Database,
+	userId: string,
+	fileIds: readonly string[],
+): Promise<void> {
+	if (fileIds.length === 0) {
+		return;
+	}
+	await db.batch(
+		fileIds.map((fileId) => db.prepare(DELETE_UNATTACHED_FILE_SQL).bind(fileId, userId)),
+	);
 }
 
 export async function getFileById(
@@ -88,13 +108,12 @@ export async function getChatFileById(
 	userId: string,
 	chatId: string,
 	fileId: string,
+	pendingFileIds: readonly string[] = [],
 ): Promise<FileRow | null> {
-	return db
-		.prepare(
-			`SELECT ${FILE_COLUMNS} FROM files WHERE id = ? AND userId = ? AND (chatId = ? OR chatId IS NULL) LIMIT 1`,
-		)
-		.bind(fileId, userId, chatId)
-		.first<FileRow>();
+	const sql = pendingFileIds.includes(fileId)
+		? `SELECT ${FILE_COLUMNS} FROM files WHERE id = ? AND userId = ? AND (chatId = ? OR chatId IS NULL) LIMIT 1`
+		: `SELECT ${FILE_COLUMNS} FROM files WHERE id = ? AND userId = ? AND chatId = ? LIMIT 1`;
+	return db.prepare(sql).bind(fileId, userId, chatId).first<FileRow>();
 }
 
 export async function getChatFilesMetadata(
@@ -137,6 +156,7 @@ export async function saveChatTurn(
 	},
 ): Promise<void> {
 	const statements: D1PreparedStatement[] = [
+		db.prepare(ENSURE_USER_SQL).bind(input.userId, input.at, input.at, input.at),
 		db
 			.prepare(UPSERT_CHAT_SQL)
 			.bind(
@@ -158,10 +178,10 @@ export async function saveChatTurn(
 	for (const file of input.generatedFiles) {
 		statements.push(
 			db
-				.prepare(INSERT_FILE_SQL)
+				.prepare(UPSERT_CHAT_FILE_SQL)
 				.bind(
 					file.id,
-					file.chatId,
+					input.chatId,
 					file.userId,
 					file.name,
 					file.mimeType,

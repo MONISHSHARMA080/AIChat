@@ -6,6 +6,8 @@ import type { FileRow } from "../types/chat.ts";
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_READABLE_TEXT_CHARS = 24_000;
 
+const MAX_HYDRATED_TOTAL_BYTES = 8 * 1024 * 1024;
+const MAX_INLINE_TEXT_BYTES = 16 * 1024;
 const FILE_URL_PREFIX = "/files/";
 
 export function isReadableTextMediaType(mediaType: string): boolean {
@@ -40,7 +42,8 @@ export async function storeFileInR2(input: {
 	chatId: string | null;
 	name: string;
 	mimeType: string;
-	bytes: Uint8Array;
+	body: ReadableStream | Uint8Array;
+	size: number;
 	fallbackMimeType?: string;
 }): Promise<FileRow> {
 	const trimmedMime = input.mimeType.trim();
@@ -50,7 +53,7 @@ export async function storeFileInR2(input: {
 	const fileName = input.name.trim() || "file";
 	const fileId = crypto.randomUUID();
 	const r2Key = `users/${input.uid}/files/${fileId}`;
-	await input.filesBucket.put(r2Key, input.bytes, {
+	await input.filesBucket.put(r2Key, input.body, {
 		httpMetadata: { contentType: safeMimeType },
 	});
 	return {
@@ -59,7 +62,7 @@ export async function storeFileInR2(input: {
 		userId: input.uid,
 		name: fileName,
 		mimeType: safeMimeType,
-		size: input.bytes.byteLength,
+		size: input.size,
 		r2Key,
 		createdAt: Date.now(),
 	};
@@ -82,6 +85,67 @@ export async function deleteFilesFromR2(
 	}
 }
 
+type HydratedFile =
+	| { kind: "data-url"; mimeType: string; url: string }
+	| { kind: "inline-text"; mimeType: string; content: string };
+
+async function loadHydratedFiles(
+	fileIds: readonly string[],
+	filesBucket: R2Bucket,
+	uid: string,
+): Promise<Map<string, HydratedFile>> {
+	const fetched = await Promise.all(
+		fileIds.map(async (fileId) => ({
+			fileId,
+			object: await filesBucket.get(`users/${uid}/files/${fileId}`),
+		})),
+	);
+
+	const hydrated = new Map<string, HydratedFile>();
+	let remainingBytes = MAX_HYDRATED_TOTAL_BYTES;
+
+	for (const { fileId, object } of fetched) {
+		if (!object) continue;
+		const mimeType = object.httpMetadata?.contentType ?? "application/octet-stream";
+		const normalizedMime = mimeType.split(";")[0].trim().toLowerCase();
+		const isMultimodal =
+			(normalizedMime.startsWith("image/") && normalizedMime !== "image/svg+xml") ||
+			normalizedMime === "application/pdf" ||
+			normalizedMime.startsWith("audio/");
+
+		if (object.size > MAX_FILE_BYTES || object.size > remainingBytes) {
+			await object.body.cancel();
+			continue;
+		}
+		if (isReadableTextMediaType(mimeType)) {
+			if (object.size <= MAX_INLINE_TEXT_BYTES) {
+				remainingBytes -= object.size;
+				hydrated.set(fileId, {
+					kind: "inline-text",
+					mimeType,
+					content: (await object.text()).toWellFormed(),
+				});
+			} else {
+				await object.body.cancel();
+			}
+			continue;
+		}
+		if (isMultimodal) {
+			remainingBytes -= object.size;
+			const base64 = Buffer.from(await object.arrayBuffer()).toString("base64");
+			hydrated.set(fileId, {
+				kind: "data-url",
+				mimeType,
+				url: `data:${mimeType};base64,${base64}`,
+			});
+			continue;
+		}
+		await object.body.cancel();
+	}
+
+	return hydrated;
+}
+
 export async function hydrateModelMessages(
 	messages: readonly UIMessage[],
 	filesBucket: R2Bucket,
@@ -98,29 +162,22 @@ export async function hydrateModelMessages(
 		}
 	}
 
-	const dataUrls = new Map<string, { mimeType: string; url: string }>();
-	await Promise.all(
-		[...recentIds].map(async (fileId) => {
-			const object = await filesBucket.get(`users/${uid}/files/${fileId}`);
-			if (!object) return;
-			if (object.size > MAX_FILE_BYTES) {
-				await object.body.cancel();
-				return;
-			}
-			const mimeType = object.httpMetadata?.contentType ?? "application/octet-stream";
-			const base64 = Buffer.from(await object.arrayBuffer()).toString("base64");
-			dataUrls.set(fileId, { mimeType, url: `data:${mimeType};base64,${base64}` });
-		}),
-	);
+	const hydratedFiles = await loadHydratedFiles([...recentIds], filesBucket, uid);
 
 	return messages.map((message, index) => ({
 		...message,
 		parts: message.parts.map((part) => {
 			if (!isFileUIPart(part)) return part;
 			const fileId = extractFileIdFromUrl(part.url);
-			const hydrated = index >= recentStart && fileId ? dataUrls.get(fileId) : undefined;
-			if (hydrated) {
+			const hydrated = index >= recentStart && fileId ? hydratedFiles.get(fileId) : undefined;
+			if (hydrated?.kind === "data-url") {
 				return { ...part, mediaType: hydrated.mimeType, url: hydrated.url };
+			}
+			if (hydrated?.kind === "inline-text") {
+				return {
+					type: "text" as const,
+					text: `[File: ${part.filename ?? fileId} (${hydrated.mimeType}), id: ${fileId}]\n${hydrated.content}`,
+				};
 			}
 			return {
 				type: "text" as const,

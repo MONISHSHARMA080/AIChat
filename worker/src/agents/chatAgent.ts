@@ -20,7 +20,7 @@ import {
 import { z } from "zod";
 import { getBillingConfig, requireEnv } from "../env.ts";
 import { logEvent } from "../logger.ts";
-import { saveChatTurn } from "../repositories/chatRepository.ts";
+import { deleteUnattachedFiles, saveChatTurn } from "../repositories/chatRepository.ts";
 import {
 	deductCoinsOrThrow,
 	extractStepCostUsd,
@@ -36,6 +36,8 @@ import { createChatTools } from "./tools.ts";
 
 const AGENT_INSTRUCTIONS =
 	"You are a concise, helpful AI assistant. You have tools to inspect chat files and create downloadable text files. Use tools only when they genuinely help answer the user's request.";
+const MAX_ATTACHED_FILES_PER_TURN = 20;
+const QUEUE_RETRY_OPTIONS = { maxAttempts: 8, baseDelayMs: 1000, maxDelayMs: 30_000 };
 
 const chatRequestBodySchema = z.object({
 	model: z.string().trim().min(1),
@@ -45,9 +47,38 @@ const chatRequestBodySchema = z.object({
 		.transform((value) => value ?? undefined),
 });
 
+const fileRowSchema = z.object({
+	id: z.string(),
+	chatId: z.string().nullable(),
+	userId: z.string(),
+	name: z.string(),
+	mimeType: z.string(),
+	size: z.number(),
+	r2Key: z.string(),
+	createdAt: z.number(),
+});
+
+const stringArraySchema = z.array(z.string());
+const fileRowArraySchema = z.array(fileRowSchema);
+
+interface ChatAgentState {
+	chatId: string;
+}
+
 interface BillingPayload {
 	gatewayCostUsd: number;
 	idempotencyKey: string;
+}
+
+interface PersistTurnPayload {
+	userId: string;
+	chatId: string;
+	title: string;
+	modelId: string;
+	preview: string;
+	at: number;
+	attachedFileIds: string[];
+	generatedFiles: FileRow[];
 }
 
 interface ActiveTurn {
@@ -59,6 +90,15 @@ interface ActiveTurn {
 	costUsd: number;
 }
 
+interface ActiveTurnRow {
+	request_id: string;
+	model_id: string;
+	title: string;
+	attached_file_ids: string;
+	generated_files: string;
+	cost_usd: number;
+}
+
 function getMessageText(message: UIMessage): string {
 	return message.parts
 		.filter(isTextUIPart)
@@ -66,20 +106,35 @@ function getMessageText(message: UIMessage): string {
 		.join("");
 }
 
-function deriveChatTitle(text: string): string {
-	const firstLine = text
-		.split("\n")
-		.map((line) => line.trim())
-		.find((line) => line.length > 0);
-	return (firstLine || "New chat").slice(0, 48);
-}
-
-export class ChatAgent extends AIChatAgent<Env> {
-	private activeTurn: ActiveTurn | null = null;
+export class ChatAgent extends AIChatAgent<Env, ChatAgentState> {
+	override initialState: ChatAgentState = { chatId: "" };
 
 	private get identity(): { uid: string; chatId: string } {
-		const [uid, chatId] = this.name.split(":");
-		return { uid, chatId };
+		const separatorIndex = this.name.lastIndexOf(":");
+		if (separatorIndex <= 0 || separatorIndex === this.name.length - 1) {
+			throw new Error("invalid agent name");
+		}
+		return {
+			uid: this.name.slice(0, separatorIndex),
+			chatId: this.name.slice(separatorIndex + 1),
+		};
+	}
+
+	override async onStart(): Promise<void> {
+		this.ctx.storage.sql.exec(
+			`CREATE TABLE IF NOT EXISTS active_turns (
+				request_id TEXT PRIMARY KEY,
+				model_id TEXT NOT NULL,
+				title TEXT NOT NULL,
+				attached_file_ids TEXT NOT NULL,
+				generated_files TEXT NOT NULL,
+				cost_usd REAL NOT NULL DEFAULT 0
+			)`,
+		);
+		const { chatId } = this.identity;
+		if (this.state.chatId !== chatId) {
+			this.setState({ chatId });
+		}
 	}
 
 	override validateStateChange(_nextState: unknown, source: Connection | "server"): void {
@@ -97,6 +152,48 @@ export class ChatAgent extends AIChatAgent<Env> {
 		);
 	}
 
+	async persistChatTurn(payload: PersistTurnPayload): Promise<void> {
+		await saveChatTurn(this.env.DB, payload);
+	}
+
+	private saveActiveTurn(turn: ActiveTurn): void {
+		this.ctx.storage.sql.exec(
+			`INSERT OR REPLACE INTO active_turns (
+				request_id, model_id, title, attached_file_ids, generated_files, cost_usd
+			) VALUES (?, ?, ?, ?, ?, ?)`,
+			turn.requestId,
+			turn.modelId,
+			turn.title,
+			JSON.stringify(turn.attachedFileIds),
+			JSON.stringify(turn.generatedFiles),
+			turn.costUsd,
+		);
+	}
+
+	private consumeActiveTurn(requestId: string): ActiveTurn | null {
+		const rows = this.sql<ActiveTurnRow>`
+			SELECT request_id, model_id, title, attached_file_ids, generated_files, cost_usd
+			FROM active_turns
+			WHERE request_id = ${requestId}
+			LIMIT 1
+		`;
+		this.ctx.storage.sql.exec("DELETE FROM active_turns WHERE request_id = ?", requestId);
+		const row = rows[0];
+		if (!row) {
+			return null;
+		}
+		const attached = stringArraySchema.safeParse(JSON.parse(row.attached_file_ids));
+		const generated = fileRowArraySchema.safeParse(JSON.parse(row.generated_files));
+		return {
+			requestId: row.request_id,
+			modelId: row.model_id,
+			title: row.title,
+			attachedFileIds: attached.success ? attached.data : [],
+			generatedFiles: generated.success ? generated.data : [],
+			costUsd: row.cost_usd,
+		};
+	}
+
 	override async onChatMessage(
 		_onFinish: GenerateTextOnEndCallback,
 		options?: OnChatMessageOptions,
@@ -110,7 +207,10 @@ export class ChatAgent extends AIChatAgent<Env> {
 
 		const billingConfig = getBillingConfig(this.env);
 		const gatewayApiKey = requireEnv(this.env.AI_GATEWAY_API_KEY, "AI_GATEWAY_API_KEY");
-		const coinBalance = await getUserCoinBalance(billingConfig, uid);
+		const [coinBalance, hydratedMessages] = await Promise.all([
+			getUserCoinBalance(billingConfig, uid),
+			hydrateModelMessages(this.messages, this.env.FILES_BUCKET, uid),
+		]);
 		if (coinBalance <= 0) {
 			throw new Error("insufficient credits");
 		}
@@ -123,7 +223,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 					.map((part) => extractFileIdFromUrl(part.url))
 					.filter((id): id is string => id !== null),
 			),
-		];
+		].slice(0, MAX_ATTACHED_FILES_PER_TURN);
 
 		const userText = latestUserMessage ? getMessageText(latestUserMessage) : "";
 		const firstLine = userText
@@ -143,6 +243,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 			uid,
 			chatId,
 			turn,
+			hydratedMessages,
 			gatewayApiKey,
 			availableBudgetUsd: coinBalance * billingConfig.usdPerCoin,
 			reasoning,
@@ -154,16 +255,13 @@ export class ChatAgent extends AIChatAgent<Env> {
 		uid: string;
 		chatId: string;
 		turn: ActiveTurn;
+		hydratedMessages: UIMessage[];
 		gatewayApiKey: string;
 		availableBudgetUsd: number;
 		reasoning: z.infer<typeof chatRequestBodySchema>["reasoning"];
 		abortSignal?: AbortSignal;
 	}): Promise<Response> {
-		const hydratedMessages = await hydrateModelMessages(
-			this.messages,
-			this.env.FILES_BUCKET,
-			params.uid,
-		);
+		this.saveActiveTurn(params.turn);
 		const tools = createChatTools({
 			db: this.env.DB,
 			filesBucket: this.env.FILES_BUCKET,
@@ -171,9 +269,16 @@ export class ChatAgent extends AIChatAgent<Env> {
 			chatId: params.chatId,
 			attachedFileIds: params.turn.attachedFileIds,
 			generatedFiles: params.turn.generatedFiles,
+			onGeneratedFile: () => {
+				this.ctx.storage.sql.exec(
+					"UPDATE active_turns SET generated_files = ? WHERE request_id = ?",
+					JSON.stringify(params.turn.generatedFiles),
+					params.turn.requestId,
+				);
+			},
 		});
 		const modelMessages = pruneMessages({
-			messages: await convertToModelMessages(hydratedMessages, { tools }),
+			messages: await convertToModelMessages(params.hydratedMessages, { tools }),
 			reasoning: "before-last-message",
 			toolCalls: "before-last-2-messages",
 		});
@@ -192,10 +297,14 @@ export class ChatAgent extends AIChatAgent<Env> {
 			},
 			onStepEnd: (step) => {
 				params.turn.costUsd += extractStepCostUsd(step);
+				this.ctx.storage.sql.exec(
+					"UPDATE active_turns SET cost_usd = ? WHERE request_id = ?",
+					params.turn.costUsd,
+					params.turn.requestId,
+				);
 			},
 		});
 
-		this.activeTurn = params.turn;
 		return createUIMessageStreamResponse({
 			stream: toUIMessageStream({
 				stream: result.stream,
@@ -207,15 +316,14 @@ export class ChatAgent extends AIChatAgent<Env> {
 						chatId: params.chatId,
 						error: error instanceof Error ? error.message : String(error),
 					});
-					return error instanceof Error ? error.message : "An error occurred.";
+					return "An error occurred.";
 				},
 			}),
 		});
 	}
 
 	protected override async onChatResponse(result: ChatResponseResult): Promise<void> {
-		const turn = this.activeTurn?.requestId === result.requestId ? this.activeTurn : null;
-		this.activeTurn = null;
+		const turn = this.consumeActiveTurn(result.requestId);
 		if (!turn) {
 			return;
 		}
@@ -226,7 +334,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 				await this.queue(
 					"deductTurnCoins",
 					{ gatewayCostUsd: turn.costUsd, idempotencyKey: result.requestId },
-					{ id: result.requestId, retry: { maxAttempts: 5, baseDelayMs: 500, maxDelayMs: 3000 } },
+					{ id: result.requestId, retry: QUEUE_RETRY_OPTIONS },
 				);
 			} catch (error) {
 				logEvent("error", "billing_queue_failed", {
@@ -238,7 +346,14 @@ export class ChatAgent extends AIChatAgent<Env> {
 		}
 
 		if (result.status !== "completed") {
-			await deleteFilesFromR2(this.env.FILES_BUCKET, turn.generatedFiles);
+			await Promise.all([
+				deleteFilesFromR2(this.env.FILES_BUCKET, turn.generatedFiles),
+				deleteUnattachedFiles(
+					this.env.DB,
+					uid,
+					turn.generatedFiles.map((file) => file.id),
+				),
+			]);
 			return;
 		}
 
@@ -247,23 +362,26 @@ export class ChatAgent extends AIChatAgent<Env> {
 			(turn.generatedFiles.length > 0 ? "[file]" : "");
 
 		try {
-			await saveChatTurn(this.env.DB, {
-				userId: uid,
-				chatId,
-				title: turn.title,
-				modelId: turn.modelId,
-				preview,
-				at: Date.now(),
-				attachedFileIds: turn.attachedFileIds,
-				generatedFiles: turn.generatedFiles,
-			});
+			await this.queue(
+				"persistChatTurn",
+				{
+					userId: uid,
+					chatId,
+					title: turn.title,
+					modelId: turn.modelId,
+					preview,
+					at: Date.now(),
+					attachedFileIds: turn.attachedFileIds,
+					generatedFiles: turn.generatedFiles,
+				},
+				{ id: `persist:${result.requestId}`, retry: QUEUE_RETRY_OPTIONS },
+			);
 		} catch (error) {
-			logEvent("error", "chat_turn_save_failed", {
+			logEvent("error", "chat_turn_queue_failed", {
 				uid,
 				chatId,
 				error: error instanceof Error ? error.message : String(error),
 			});
-			await deleteFilesFromR2(this.env.FILES_BUCKET, turn.generatedFiles);
 		}
 	}
 }

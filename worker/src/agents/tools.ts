@@ -1,7 +1,12 @@
 import { tool } from "ai";
 import { z } from "zod";
-import { getChatFileById, getChatFilesMetadata } from "../repositories/chatRepository.ts";
 import {
+	getChatFileById,
+	getChatFilesMetadata,
+	insertFile,
+} from "../repositories/chatRepository.ts";
+import {
+	deleteFilesFromR2,
 	fileUrlForId,
 	isReadableTextMediaType,
 	MAX_FILE_BYTES,
@@ -19,6 +24,7 @@ interface ChatToolContext {
 	chatId: string;
 	attachedFileIds: readonly string[];
 	generatedFiles: FileRow[];
+	onGeneratedFile: (file: FileRow) => void;
 }
 
 function createListChatFilesTool(context: ChatToolContext) {
@@ -59,7 +65,13 @@ function createReadChatFileTool(context: ChatToolContext) {
 		execute: async ({ fileId }) => {
 			const file =
 				context.generatedFiles.find((entry) => entry.id === fileId) ??
-				(await getChatFileById(context.db, context.uid, context.chatId, fileId));
+				(await getChatFileById(
+					context.db,
+					context.uid,
+					context.chatId,
+					fileId,
+					context.attachedFileIds,
+				));
 			if (!file) {
 				return { found: false, error: "file not found" };
 			}
@@ -122,13 +134,21 @@ function createTextFileTool(context: ChatToolContext) {
 			const generatedFile = await storeFileInR2({
 				filesBucket: context.filesBucket,
 				uid: context.uid,
-				chatId: context.chatId,
+				chatId: null,
 				name,
 				mimeType,
 				fallbackMimeType: "text/plain",
-				bytes: encoded,
+				body: encoded,
+				size: encoded.byteLength,
 			});
+			try {
+				await insertFile(context.db, generatedFile);
+			} catch (error) {
+				await deleteFilesFromR2(context.filesBucket, [generatedFile]);
+				throw error;
+			}
 			context.generatedFiles.push(generatedFile);
+			context.onGeneratedFile(generatedFile);
 			return {
 				created: true,
 				id: generatedFile.id,
