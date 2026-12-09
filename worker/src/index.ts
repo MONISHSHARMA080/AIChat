@@ -7,7 +7,7 @@ import { handleGetChatMessagesRequest } from "./handlers/chatMessagesHandler.ts"
 import { handleDownloadFileRequest, handleUploadFileRequest } from "./handlers/filesHandler.ts";
 import { handleListModelsRequest } from "./handlers/modelsHandler.ts";
 import { handleGetUsageRequest } from "./handlers/usageHandler.ts";
-import { FirebaseAuth } from "./middleware/firebaseAuth.ts";
+import { authenticateRequest } from "./middleware/firebaseAuth.ts";
 import { runWorkerEffect } from "./runtime.ts";
 
 export { ChatAgent } from "./agents/chatAgent.ts";
@@ -32,8 +32,7 @@ function routeRequest(request: Request) {
 			return Response.json({ status: "ok" });
 		}
 
-		const auth = yield* FirebaseAuth;
-		const user = yield* auth.authenticateRequest(request);
+		const user = yield* authenticateRequest(request);
 
 		switch (pathname) {
 			case "/auth/sync":

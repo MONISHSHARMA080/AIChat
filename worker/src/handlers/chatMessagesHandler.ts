@@ -5,7 +5,7 @@ import { CloudflareEnv } from "../env.ts";
 import { InternalError, InvalidArgumentError, NotFoundError } from "../errors.ts";
 import { parseJsonBody } from "../http.ts";
 import { logEvent } from "../logger.ts";
-import { ChatRepository } from "../repositories/chatRepository.ts";
+import { getChatById } from "../repositories/chatRepository.ts";
 import type { AuthUser } from "../types/auth.ts";
 
 const getChatMessagesBodySchema = z.object({
@@ -18,8 +18,7 @@ export function handleGetChatMessagesRequest(request: Request, user: AuthUser) {
 		if (chatId.includes(":")) {
 			return yield* new InvalidArgumentError({ message: "invalid chat id" });
 		}
-		const chatRepository = yield* ChatRepository;
-		const chat = yield* chatRepository.getChatById(user.uid, chatId);
+		const chat = yield* getChatById(user.uid, chatId);
 		if (!chat) {
 			return yield* new NotFoundError({ message: "chat not found" });
 		}

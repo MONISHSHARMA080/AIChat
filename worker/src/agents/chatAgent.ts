@@ -15,7 +15,10 @@ import {
 	streamText,
 	toUIMessageStream,
 	type GenerateTextOnEndCallback,
+	type GenerateTextStepEndEvent,
+	type ToolSet,
 	type UIMessage,
+	type UIMessageChunk,
 } from "ai";
 import { Cause, Effect, Exit, Option } from "effect";
 import { z } from "zod";
@@ -27,10 +30,14 @@ import {
 	type AppError,
 } from "../errors.ts";
 import { logEvent } from "../logger.ts";
-import { ChatRepository } from "../repositories/chatRepository.ts";
-import { runAgentEffectExit } from "../runtime.ts";
-import { BillingService, extractStepCostUsd } from "../services/billingService.ts";
-import { ChatMediaService, extractFileIdFromUrl } from "../services/chatMediaService.ts";
+import { saveChatTurn } from "../repositories/chatRepository.ts";
+import { runAgentEffect, runAgentEffectExit } from "../runtime.ts";
+import { deductCoins, extractStepCostUsd, getUserUsage } from "../services/billingService.ts";
+import {
+	deleteFiles,
+	extractFileIdFromUrl,
+	hydrateModelMessages,
+} from "../services/chatMediaService.ts";
 import type { FileRow } from "../types/chat.ts";
 import { createChatTools } from "./tools.ts";
 
@@ -47,6 +54,11 @@ const chatRequestBodySchema = z.object({
 		.transform((value) => value ?? undefined),
 });
 
+interface BillingPayload {
+	gatewayCostUsd: number;
+	idempotencyKey: string;
+}
+
 interface ActiveTurn {
 	requestId: string;
 	modelId: string;
@@ -55,6 +67,8 @@ interface ActiveTurn {
 	generatedFiles: FileRow[];
 	remainingCoins: number;
 	stepIndex: number;
+	billingError: AppError | null;
+	cleanupAbortListener: () => void;
 }
 
 function getMessageText(message: UIMessage): string {
@@ -64,15 +78,32 @@ function getMessageText(message: UIMessage): string {
 		.join("");
 }
 
-function unwrapExitOrThrow<A>(exit: Exit.Exit<A, AppError>): A {
-	if (Exit.isSuccess(exit)) {
-		return exit.value;
-	}
-	const errorOption = Cause.findErrorOption(exit.cause);
-	if (Option.isSome(errorOption)) {
-		throw errorOption.value;
-	}
-	throw new Error(Cause.pretty(exit.cause));
+function createBillingErrorTransform(
+	turn: ActiveTurn,
+): TransformStream<UIMessageChunk, UIMessageChunk> {
+	let emittedBillingError = false;
+	return new TransformStream<UIMessageChunk, UIMessageChunk>({
+		transform(chunk, controller) {
+			if (chunk.type === "abort" && turn.billingError && !emittedBillingError) {
+				emittedBillingError = true;
+				controller.enqueue({
+					type: "error",
+					errorText: turn.billingError.message,
+				});
+				return;
+			}
+			controller.enqueue(chunk);
+		},
+		flush(controller) {
+			if (turn.billingError && !emittedBillingError) {
+				emittedBillingError = true;
+				controller.enqueue({
+					type: "error",
+					errorText: turn.billingError.message,
+				});
+			}
+		},
+	});
 }
 
 export class ChatAgent extends AIChatAgent<Env> {
@@ -89,38 +120,44 @@ export class ChatAgent extends AIChatAgent<Env> {
 		}
 	}
 
+	async deductTurnCoins(payload: BillingPayload): Promise<void> {
+		const { uid } = this.identity;
+		await runAgentEffect(
+			deductCoins(uid, payload.gatewayCostUsd, payload.idempotencyKey).pipe(
+				Effect.catchTag("ResourceExhaustedError", () => Effect.void),
+				Effect.asVoid,
+			),
+			this.env,
+		);
+	}
+
 	override async onChatMessage(
 		_onFinish: GenerateTextOnEndCallback,
 		options?: OnChatMessageOptions,
 	): Promise<Response> {
 		const { uid, chatId } = this.identity;
-		const gatewayKey = this.env.AI_GATEWAY_API_KEY;
 		const currentMessages = this.messages;
-		const prepared = unwrapExitOrThrow(
-			await runAgentEffectExit(
-				Effect.gen(function* () {
-					const parsedBody = chatRequestBodySchema.safeParse(options?.body ?? {});
-					if (!parsedBody.success) {
-						return yield* new InvalidArgumentError({ message: "model is required" });
-					}
-					const gatewayApiKey = yield* requireEnv(gatewayKey, "AI_GATEWAY_API_KEY");
-					const billing = yield* BillingService;
-					const coinBalance = yield* billing.getUserCoinBalance(uid);
-					if (coinBalance <= 0) {
-						return yield* new ResourceExhaustedError({ message: "insufficient credits" });
-					}
-					const mediaService = yield* ChatMediaService;
-					const hydratedMessages = yield* mediaService.hydrateModelMessages(currentMessages, uid);
-					return {
-						model: parsedBody.data.model,
-						reasoning: parsedBody.data.reasoning,
-						gatewayApiKey,
-						coinBalance,
-						hydratedMessages,
-					};
-				}),
-				this.env,
-			),
+		const prepared = await runAgentEffect(
+			Effect.gen(function* () {
+				const parsedBody = chatRequestBodySchema.safeParse(options?.body ?? {});
+				if (!parsedBody.success) {
+					return yield* new InvalidArgumentError({ message: "model is required" });
+				}
+				const gatewayApiKey = yield* requireEnv("AI_GATEWAY_API_KEY");
+				const coinBalance = (yield* getUserUsage(uid)).balance;
+				if (coinBalance <= 0) {
+					return yield* new ResourceExhaustedError({ message: "insufficient credits" });
+				}
+				const hydratedMessages = yield* hydrateModelMessages(currentMessages, uid);
+				return {
+					model: parsedBody.data.model,
+					reasoning: parsedBody.data.reasoning,
+					gatewayApiKey,
+					coinBalance,
+					hydratedMessages,
+				};
+			}),
+			this.env,
 		);
 
 		const latestUserMessage = currentMessages.findLast((message) => message.role === "user");
@@ -146,6 +183,8 @@ export class ChatAgent extends AIChatAgent<Env> {
 			generatedFiles: [],
 			remainingCoins: prepared.coinBalance,
 			stepIndex: 0,
+			billingError: null,
+			cleanupAbortListener: () => {},
 		};
 
 		return this.streamTurnResponse({
@@ -182,14 +221,14 @@ export class ChatAgent extends AIChatAgent<Env> {
 		});
 
 		const turnAbortController = new AbortController();
+		const onExternalAbort = () => turnAbortController.abort(params.abortSignal?.reason);
 		if (params.abortSignal?.aborted) {
 			turnAbortController.abort(params.abortSignal.reason);
-		} else {
-			params.abortSignal?.addEventListener(
-				"abort",
-				() => turnAbortController.abort(params.abortSignal?.reason),
-				{ once: true },
-			);
+		} else if (params.abortSignal) {
+			params.abortSignal.addEventListener("abort", onExternalAbort, { once: true });
+			params.turn.cleanupAbortListener = () => {
+				params.abortSignal?.removeEventListener("abort", onExternalAbort);
+			};
 		}
 
 		const result = streamText({
@@ -219,28 +258,27 @@ export class ChatAgent extends AIChatAgent<Env> {
 		});
 
 		this.activeTurn = params.turn;
-		return createUIMessageStreamResponse({
-			stream: toUIMessageStream({
-				stream: result.stream,
-				tools,
-				sendSources: true,
-				onError: (error) => {
-					logEvent("error", "chat_stream_error", {
-						uid: params.uid,
-						chatId: params.chatId,
-						error: error instanceof Error ? error.message : String(error),
-					});
-					return error instanceof Error ? error.message : "An error occurred.";
-				},
-			}),
-		});
+		const stream = toUIMessageStream({
+			stream: result.stream,
+			tools,
+			sendSources: true,
+			onError: (error) => {
+				logEvent("error", "chat_stream_error", {
+					uid: params.uid,
+					chatId: params.chatId,
+					error: error instanceof Error ? error.message : String(error),
+				});
+				return error instanceof Error ? error.message : "An error occurred.";
+			},
+		}).pipeThrough(createBillingErrorTransform(params.turn));
+		return createUIMessageStreamResponse({ stream });
 	}
 
 	private async handleStepBilling(
 		uid: string,
 		chatId: string,
 		turn: ActiveTurn,
-		step: { providerMetadata?: unknown; finishReason?: string },
+		step: GenerateTextStepEndEvent<ToolSet>,
 		turnAbortController: AbortController,
 	): Promise<void> {
 		if (turnAbortController.signal.aborted) {
@@ -253,25 +291,36 @@ export class ChatAgent extends AIChatAgent<Env> {
 		}
 
 		const idempotencyKey = `${turn.requestId}:step:${turn.stepIndex}`;
-		const exit = await runAgentEffectExit(
-			Effect.gen(function* () {
-				const billing = yield* BillingService;
-				return yield* billing.deductCoins(uid, stepCostUsd, idempotencyKey);
-			}),
-			this.env,
-		);
+		const exit = await runAgentEffectExit(deductCoins(uid, stepCostUsd, idempotencyKey), this.env);
 
 		if (Exit.isFailure(exit)) {
 			const errorOption = Cause.findErrorOption(exit.cause);
-			const billingError = Option.isSome(errorOption)
+			const billingError: AppError = Option.isSome(errorOption)
 				? errorOption.value
 				: new UnavailableError({ message: "billing deduction failed" });
+			turn.billingError = billingError;
 			logEvent("error", "chat_step_billing_failed", {
 				uid,
 				chatId,
 				stepIndex: turn.stepIndex,
 				error: billingError.message,
 			});
+			if (billingError._tag === "UnavailableError") {
+				try {
+					await this.queue(
+						"deductTurnCoins",
+						{ gatewayCostUsd: stepCostUsd, idempotencyKey },
+						{ id: idempotencyKey, retry: { maxAttempts: 5, baseDelayMs: 500, maxDelayMs: 3000 } },
+					);
+				} catch (queueError) {
+					logEvent("error", "chat_step_billing_queue_failed", {
+						uid,
+						chatId,
+						stepIndex: turn.stepIndex,
+						error: queueError instanceof Error ? queueError.message : String(queueError),
+					});
+				}
+			}
 			turnAbortController.abort(billingError);
 			return;
 		}
@@ -281,10 +330,6 @@ export class ChatAgent extends AIChatAgent<Env> {
 			remainingBalance !== null
 				? remainingBalance
 				: Math.max(0, turn.remainingCoins - chargedCoins);
-
-		if (turn.remainingCoins <= 0 && step.finishReason === "tool-calls") {
-			turnAbortController.abort(new ResourceExhaustedError({ message: "insufficient credits" }));
-		}
 	}
 
 	protected override async onChatResponse(result: ChatResponseResult): Promise<void> {
@@ -293,16 +338,11 @@ export class ChatAgent extends AIChatAgent<Env> {
 		if (!turn) {
 			return;
 		}
+		turn.cleanupAbortListener();
 
 		const { uid, chatId } = this.identity;
-		if (result.status !== "completed") {
-			await runAgentEffectExit(
-				Effect.gen(function* () {
-					const mediaService = yield* ChatMediaService;
-					yield* mediaService.deleteFiles(turn.generatedFiles);
-				}),
-				this.env,
-			);
+		if (result.status !== "completed" || turn.billingError !== null) {
+			await runAgentEffectExit(deleteFiles(turn.generatedFiles), this.env);
 			return;
 		}
 
@@ -310,36 +350,27 @@ export class ChatAgent extends AIChatAgent<Env> {
 			getMessageText(result.message).slice(0, 200) ||
 			(turn.generatedFiles.length > 0 ? "[file]" : "");
 
-		const saveExit = await runAgentEffectExit(
-			Effect.gen(function* () {
-				const chatRepository = yield* ChatRepository;
-				yield* chatRepository.saveChatTurn({
-					userId: uid,
-					chatId,
-					title: turn.title,
-					modelId: turn.modelId,
-					preview,
-					at: Date.now(),
-					attachedFileIds: turn.attachedFileIds,
-					generatedFiles: turn.generatedFiles,
-				});
-			}),
+		await runAgentEffectExit(
+			saveChatTurn({
+				userId: uid,
+				chatId,
+				title: turn.title,
+				modelId: turn.modelId,
+				preview,
+				at: Date.now(),
+				attachedFileIds: turn.attachedFileIds,
+				generatedFiles: turn.generatedFiles,
+			}).pipe(
+				Effect.tapCause((cause) => {
+					logEvent("error", "chat_turn_save_failed", {
+						uid,
+						chatId,
+						error: Cause.pretty(cause),
+					});
+					return deleteFiles(turn.generatedFiles);
+				}),
+			),
 			this.env,
 		);
-
-		if (Exit.isFailure(saveExit)) {
-			logEvent("error", "chat_turn_save_failed", {
-				uid,
-				chatId,
-				error: Cause.pretty(saveExit.cause),
-			});
-			await runAgentEffectExit(
-				Effect.gen(function* () {
-					const mediaService = yield* ChatMediaService;
-					yield* mediaService.deleteFiles(turn.generatedFiles);
-				}),
-				this.env,
-			);
-		}
 	}
 }

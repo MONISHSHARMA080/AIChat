@@ -1,10 +1,9 @@
 import { Effect } from "effect";
-import { ModelCatalogService } from "../services/modelCatalogService.ts";
+import { fetchAvailableModels } from "../services/modelCatalogService.ts";
 
 export function handleListModelsRequest() {
 	return Effect.gen(function* () {
-		const modelCatalog = yield* ModelCatalogService;
-		const models = yield* modelCatalog.fetchAvailableModels();
+		const models = yield* fetchAvailableModels();
 		return Response.json({ models });
 	});
 }

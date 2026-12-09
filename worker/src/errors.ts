@@ -38,44 +38,19 @@ export type AppError =
 	| UnavailableError
 	| InternalError;
 
+const ERROR_HTTP_MAP: Record<AppError["_tag"], { code: string; status: number }> = {
+	UnauthenticatedError: { code: "unauthenticated", status: 401 },
+	InvalidArgumentError: { code: "invalid-argument", status: 400 },
+	NotFoundError: { code: "not-found", status: 404 },
+	MethodNotAllowedError: { code: "method-not-allowed", status: 405 },
+	ResourceExhaustedError: { code: "resource-exhausted", status: 402 },
+	UnavailableError: { code: "unavailable", status: 503 },
+	InternalError: { code: "internal", status: 500 },
+};
+
 export function toErrorResponse(error: AppError): Response {
-	switch (error._tag) {
-		case "UnauthenticatedError":
-			return Response.json(
-				{ error: { code: "unauthenticated", message: error.message } },
-				{ status: 401 },
-			);
-		case "InvalidArgumentError":
-			return Response.json(
-				{ error: { code: "invalid-argument", message: error.message } },
-				{ status: 400 },
-			);
-		case "NotFoundError":
-			return Response.json(
-				{ error: { code: "not-found", message: error.message } },
-				{ status: 404 },
-			);
-		case "MethodNotAllowedError":
-			return Response.json(
-				{ error: { code: "method-not-allowed", message: error.message } },
-				{ status: 405 },
-			);
-		case "ResourceExhaustedError":
-			return Response.json(
-				{ error: { code: "resource-exhausted", message: error.message } },
-				{ status: 402 },
-			);
-		case "UnavailableError":
-			return Response.json(
-				{ error: { code: "unavailable", message: error.message } },
-				{ status: 503 },
-			);
-		case "InternalError":
-			return Response.json(
-				{ error: { code: "internal", message: error.message } },
-				{ status: 500 },
-			);
-	}
+	const { code, status } = ERROR_HTTP_MAP[error._tag];
+	return Response.json({ error: { code, message: error.message } }, { status });
 }
 
 export function causeToErrorResponse(cause: Cause.Cause<AppError>): Response {

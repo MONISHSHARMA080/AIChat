@@ -1,14 +1,17 @@
 import { tool } from "ai";
 import { Effect } from "effect";
 import { z } from "zod";
-import { ChatRepository } from "../repositories/chatRepository.ts";
+import { InternalError } from "../errors.ts";
+import { logEvent } from "../logger.ts";
+import { getChatFileById, getChatFilesMetadata } from "../repositories/chatRepository.ts";
 import { runAgentEffect } from "../runtime.ts";
 import {
-	ChatMediaService,
 	fileUrlForId,
+	getFileObject,
 	isReadableTextMediaType,
 	MAX_FILE_BYTES,
 	MAX_READABLE_TEXT_CHARS,
+	storeFile,
 } from "../services/chatMediaService.ts";
 import type { FileRow } from "../types/chat.ts";
 
@@ -29,8 +32,7 @@ function createListChatFilesTool(context: ChatToolContext) {
 		execute: () =>
 			runAgentEffect(
 				Effect.gen(function* () {
-					const chatRepository = yield* ChatRepository;
-					const savedFiles = yield* chatRepository.getChatFilesMetadata(
+					const savedFiles = yield* getChatFilesMetadata(
 						context.uid,
 						context.chatId,
 						context.attachedFileIds,
@@ -64,11 +66,9 @@ function createReadChatFileTool(context: ChatToolContext) {
 		execute: ({ fileId }) =>
 			runAgentEffect(
 				Effect.gen(function* () {
-					const chatRepository = yield* ChatRepository;
-					const mediaService = yield* ChatMediaService;
 					const file =
 						context.generatedFiles.find((entry) => entry.id === fileId) ??
-						(yield* chatRepository.getChatFileById(context.uid, context.chatId, fileId));
+						(yield* getChatFileById(context.uid, context.chatId, fileId));
 					if (!file) {
 						return { found: false, error: "file not found" };
 					}
@@ -82,13 +82,22 @@ function createReadChatFileTool(context: ChatToolContext) {
 							error: "binary file cannot be decoded as UTF-8 text",
 						};
 					}
-					const object = yield* mediaService.getFileObject(file.r2Key, {
+					const object = yield* getFileObject(file.r2Key, {
 						range: { offset: 0, length: MAX_READABLE_TEXT_CHARS * 4 },
 					});
 					if (!object) {
 						return { found: false, error: "file missing from storage" };
 					}
-					const decoded = yield* Effect.promise(() => object.text());
+					const decoded = yield* Effect.tryPromise({
+						try: () => object.text(),
+						catch: (error) => {
+							logEvent("error", "r2_text_read_failed", {
+								fileId,
+								error: error instanceof Error ? error.message : String(error),
+							});
+							return new InternalError({ message: "failed to read file" });
+						},
+					});
 					const truncated =
 						decoded.length > MAX_READABLE_TEXT_CHARS || file.size > MAX_READABLE_TEXT_CHARS * 4;
 					return {
@@ -132,8 +141,7 @@ function createTextFileTool(context: ChatToolContext) {
 						return { created: false, error: "file exceeds maximum byte size" };
 					}
 
-					const mediaService = yield* ChatMediaService;
-					const generatedFile = yield* mediaService.storeFile({
+					const generatedFile = yield* storeFile({
 						uid: context.uid,
 						chatId: context.chatId,
 						name,

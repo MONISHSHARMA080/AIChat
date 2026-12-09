@@ -2,8 +2,14 @@ import { Effect } from "effect";
 import { z } from "zod";
 import { InvalidArgumentError, NotFoundError } from "../errors.ts";
 import { parseJsonBody } from "../http.ts";
-import { ChatRepository } from "../repositories/chatRepository.ts";
-import { ChatMediaService, fileUrlForId, MAX_FILE_BYTES } from "../services/chatMediaService.ts";
+import { getFileById, insertFile } from "../repositories/chatRepository.ts";
+import {
+	deleteFiles,
+	fileUrlForId,
+	getFileObject,
+	MAX_FILE_BYTES,
+	storeFile,
+} from "../services/chatMediaService.ts";
 import type { AuthUser } from "../types/auth.ts";
 
 const downloadFileBodySchema = z.object({
@@ -38,10 +44,7 @@ export function handleUploadFileRequest(request: Request, user: AuthUser) {
 			catch: () => new InvalidArgumentError({ message: "failed to read file bytes" }),
 		});
 
-		const mediaService = yield* ChatMediaService;
-		const chatRepository = yield* ChatRepository;
-
-		const stored = yield* mediaService.storeFile({
+		const stored = yield* storeFile({
 			uid: user.uid,
 			chatId: null,
 			name: (entry.name || "file").slice(0, 255),
@@ -49,9 +52,7 @@ export function handleUploadFileRequest(request: Request, user: AuthUser) {
 			bytes,
 		});
 
-		yield* chatRepository
-			.insertFile(stored)
-			.pipe(Effect.tapError(() => mediaService.deleteFiles([stored])));
+		yield* insertFile(stored).pipe(Effect.tapError(() => deleteFiles([stored])));
 
 		return Response.json(
 			{
@@ -70,14 +71,12 @@ export function handleUploadFileRequest(request: Request, user: AuthUser) {
 export function handleDownloadFileRequest(request: Request, user: AuthUser) {
 	return Effect.gen(function* () {
 		const { fileId } = yield* parseJsonBody(request, downloadFileBodySchema);
-		const chatRepository = yield* ChatRepository;
-		const fileRow = yield* chatRepository.getFileById(user.uid, fileId);
+		const fileRow = yield* getFileById(user.uid, fileId);
 		if (!fileRow) {
 			return yield* new NotFoundError({ message: "file not found" });
 		}
 
-		const mediaService = yield* ChatMediaService;
-		const object = yield* mediaService.getFileObject(fileRow.r2Key);
+		const object = yield* getFileObject(fileRow.r2Key);
 		if (!object) {
 			return yield* new NotFoundError({ message: "file not found" });
 		}

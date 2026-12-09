@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { z } from "zod";
 import { parseJsonBody } from "../http.ts";
-import { ChatRepository } from "../repositories/chatRepository.ts";
+import { listChats } from "../repositories/chatRepository.ts";
 import type { AuthUser } from "../types/auth.ts";
 
 const DEFAULT_CHAT_LIST_LIMIT = 20;
@@ -23,8 +23,7 @@ export function handleListChatsRequest(request: Request, user: AuthUser) {
 		const { limit, cursor } = yield* parseJsonBody(request, listChatsBodySchema, {
 			allowEmpty: true,
 		});
-		const chatRepository = yield* ChatRepository;
-		const result = yield* chatRepository.listChats(user.uid, limit, cursor);
+		const result = yield* listChats(user.uid, limit, cursor);
 		return Response.json(result);
 	});
 }
