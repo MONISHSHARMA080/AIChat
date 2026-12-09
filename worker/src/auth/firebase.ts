@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
 import { createRemoteJWKSet, errors, jwtVerify } from "jose";
 import { REQUEST_TIMEOUT_MS, requireEnv } from "../platform/env.ts";
 import { errorMessage, UnauthenticatedError, UnavailableError } from "../platform/errors.ts";
@@ -18,6 +18,10 @@ export interface AuthUser {
 	emailVerified: boolean;
 	isAnonymous: boolean;
 }
+
+class FirebaseJwksError extends Data.TaggedError("FirebaseJwksError")<{
+	readonly detail: string;
+}> {}
 
 const firebaseJwtPayloadSchema = Schema.Struct({
 	sub: Schema.NonEmptyString,
@@ -54,9 +58,7 @@ const verifyFirebaseToken = Effect.fnUntraced(function* (token: string, firebase
 			});
 			return verified.payload;
 		},
-		catch: (error) => error,
-	}).pipe(
-		Effect.catch((error): Effect.Effect<never, UnauthenticatedError | UnavailableError> => {
+		catch: (error) => {
 			const isJwksError =
 				!(error instanceof errors.JOSEError) ||
 				error instanceof errors.JWKSTimeout ||
@@ -64,15 +66,19 @@ const verifyFirebaseToken = Effect.fnUntraced(function* (token: string, firebase
 				error instanceof errors.JWKInvalid ||
 				error.code === "ERR_JOSE_GENERIC";
 			if (isJwksError) {
-				return Effect.logError("firebase_jwks_error").pipe(
-					Effect.annotateLogs({ error: errorMessage(error) }),
-					Effect.andThen(
-						Effect.fail(new UnavailableError({ message: "could not load auth signing keys" })),
-					),
-				);
+				return new FirebaseJwksError({ detail: errorMessage(error) });
 			}
-			return Effect.fail(new UnauthenticatedError({ message: "invalid auth token" }));
-		}),
+			return new UnauthenticatedError({ message: "invalid auth token" });
+		},
+	}).pipe(
+		Effect.catchTag("FirebaseJwksError", ({ detail }) =>
+			Effect.logError("firebase_jwks_error").pipe(
+				Effect.annotateLogs({ error: detail }),
+				Effect.andThen(
+					Effect.fail(new UnavailableError({ message: "could not load auth signing keys" })),
+				),
+			),
+		),
 	);
 
 	return yield* decodeFirebaseJwtPayload(rawPayload).pipe(

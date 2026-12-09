@@ -1,42 +1,51 @@
 import { Schema } from "effect";
 
-export class UnauthenticatedError extends Schema.TaggedError<UnauthenticatedError>()(
-	"UnauthenticatedError",
-	{
-		message: Schema.String,
-	},
-) {}
-
-export class InvalidArgumentError extends Schema.TaggedError<InvalidArgumentError>()(
-	"InvalidArgumentError",
-	{
-		message: Schema.String,
-	},
-) {}
-
-export class NotFoundError extends Schema.TaggedError<NotFoundError>()("NotFoundError", {
+export class UnauthenticatedError extends Schema.TaggedError<
+	UnauthenticatedError,
+	{ readonly brand: unique symbol }
+>()("UnauthenticatedError", {
 	message: Schema.String,
 }) {}
 
-export class MethodNotAllowedError extends Schema.TaggedError<MethodNotAllowedError>()(
-	"MethodNotAllowedError",
-	{
-		message: Schema.String,
-	},
-) {}
-
-export class ResourceExhaustedError extends Schema.TaggedError<ResourceExhaustedError>()(
-	"ResourceExhaustedError",
-	{
-		message: Schema.String,
-	},
-) {}
-
-export class UnavailableError extends Schema.TaggedError<UnavailableError>()("UnavailableError", {
+export class InvalidArgumentError extends Schema.TaggedError<
+	InvalidArgumentError,
+	{ readonly brand: unique symbol }
+>()("InvalidArgumentError", {
 	message: Schema.String,
 }) {}
 
-export class InternalError extends Schema.TaggedError<InternalError>()("InternalError", {
+export class NotFoundError extends Schema.TaggedError<
+	NotFoundError,
+	{ readonly brand: unique symbol }
+>()("NotFoundError", {
+	message: Schema.String,
+}) {}
+
+export class MethodNotAllowedError extends Schema.TaggedError<
+	MethodNotAllowedError,
+	{ readonly brand: unique symbol }
+>()("MethodNotAllowedError", {
+	message: Schema.String,
+}) {}
+
+export class ResourceExhaustedError extends Schema.TaggedError<
+	ResourceExhaustedError,
+	{ readonly brand: unique symbol }
+>()("ResourceExhaustedError", {
+	message: Schema.String,
+}) {}
+
+export class UnavailableError extends Schema.TaggedError<
+	UnavailableError,
+	{ readonly brand: unique symbol }
+>()("UnavailableError", {
+	message: Schema.String,
+}) {}
+
+export class InternalError extends Schema.TaggedError<
+	InternalError,
+	{ readonly brand: unique symbol }
+>()("InternalError", {
 	message: Schema.String,
 }) {}
 
