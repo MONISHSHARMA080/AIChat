@@ -1,4 +1,14 @@
-import type { AuthUser, SyncedUser } from "../types/auth.ts";
+import { Effect } from "effect";
+import { queryD1 } from "../platform/d1.ts";
+import { CloudflareEnv } from "../platform/env.ts";
+import { InternalError } from "../platform/errors.ts";
+import type { AuthUser } from "./firebase.ts";
+
+export interface SyncedUser extends AuthUser {
+	createdAt: number;
+	updatedAt: number;
+	lastSeenAt: number;
+}
 
 interface UserRow {
 	uid: string;
@@ -19,26 +29,36 @@ const USER_COLUMNS =
 
 const UPSERT_USER_SQL = `INSERT INTO users (${USER_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(uid) DO UPDATE SET email = excluded.email, display_name = excluded.display_name, photo_url = excluded.photo_url, phone_number = excluded.phone_number, provider = excluded.provider, email_verified = excluded.email_verified, is_anonymous = excluded.is_anonymous, updated_at = excluded.updated_at, last_seen_at = excluded.last_seen_at RETURNING ${USER_COLUMNS}`;
 
-export async function upsertUser(db: D1Database, user: AuthUser): Promise<SyncedUser> {
+export const upsertUser = Effect.fn("upsertUser")(function* (
+	user: AuthUser,
+): Effect.fn.Return<SyncedUser, InternalError, CloudflareEnv> {
+	const env = yield* CloudflareEnv;
 	const now = Date.now();
-	const row = await db
-		.prepare(UPSERT_USER_SQL)
-		.bind(
-			user.uid,
-			user.email,
-			user.displayName,
-			user.photoUrl,
-			user.phoneNumber,
-			user.provider,
-			user.emailVerified ? 1 : 0,
-			user.isAnonymous ? 1 : 0,
-			now,
-			now,
-			now,
-		)
-		.first<UserRow>();
+	const row = yield* queryD1(
+		"upsertUser",
+		() =>
+			env.DB.prepare(UPSERT_USER_SQL)
+				.bind(
+					user.uid,
+					user.email,
+					user.displayName,
+					user.photoUrl,
+					user.phoneNumber,
+					user.provider,
+					user.emailVerified ? 1 : 0,
+					user.isAnonymous ? 1 : 0,
+					now,
+					now,
+					now,
+				)
+				.first<UserRow>(),
+		"failed to sync user",
+	);
 	if (!row) {
-		throw new Error("upsertUser did not return a row");
+		yield* Effect.logError("d1_upsert_user_empty_result").pipe(
+			Effect.annotateLogs({ uid: user.uid }),
+		);
+		return yield* new InternalError({ message: "failed to sync user" });
 	}
 	return {
 		uid: row.uid,
@@ -53,4 +73,4 @@ export async function upsertUser(db: D1Database, user: AuthUser): Promise<Synced
 		updatedAt: row.updated_at,
 		lastSeenAt: row.last_seen_at,
 	};
-}
+});

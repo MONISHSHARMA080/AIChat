@@ -83,7 +83,7 @@ const plugin = {
 		"no-regex": {
 			create(context) {
 				const message =
-					"Avoid regex. Use String methods (startsWith, endsWith, includes, split) or Zod schemas instead.";
+					"Avoid regex. Use String methods (startsWith, endsWith, includes, split) or Effect schemas instead.";
 				return {
 					Literal(node) {
 						if (node.regex) context.report({ node, message });
