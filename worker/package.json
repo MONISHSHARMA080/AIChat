@@ -6,19 +6,20 @@
 		"dev": "cf dev",
 		"build": "cf build",
 		"deploy": "cf deploy",
-		"check": "cf workers types && vp check",
+		"check": "cf workers types && vp check && effect-tsgo tsc --noEmit",
 		"format": "vp fmt",
-		"typecheck": "cf workers types && vp check --no-fmt --no-lint"
+		"typecheck": "cf workers types && effect-tsgo tsc --noEmit"
 	},
 	"dependencies": {
 		"@cloudflare/ai-chat": "^0.12.3",
 		"agents": "^0.34.0",
 		"ai": "^7.0.179",
-		"jose": "^6.2.18",
-		"zod": "^4.6.7"
+		"effect": "^4.2.1",
+		"jose": "^6.2.18"
 	},
 	"devDependencies": {
 		"@cloudflare/vite-plugin": "^2.0.0-rc.0",
+		"@effect/tsgo": "^0.74.2",
 		"@types/node": "^26.6.11",
 		"cf": "^1.0.0-rc.3",
 		"typescript": "^7.0.2",
