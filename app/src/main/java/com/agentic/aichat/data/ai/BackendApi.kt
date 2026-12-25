@@ -64,7 +64,7 @@ class BackendApi @Inject constructor(
 	): Outcome<ListChatsResponseDto, ChatError> =
 		execute(
 			request = {
-				client.post("chats") {
+				client.post("chats/list") {
 					contentType(ContentType.Application.Json)
 					setBody(ListChatsRequest(limit = limit, cursor = cursor))
 				}
@@ -75,7 +75,7 @@ class BackendApi @Inject constructor(
 	suspend fun getChatMessages(chatId: String): Outcome<List<RemoteUiMessageDto>, ChatError> =
 		execute(
 			request = {
-				client.post("chats/messages") {
+				client.post("chats/messages/list") {
 					contentType(ContentType.Application.Json)
 					setBody(GetChatMessagesRequest(chatId = chatId))
 				}

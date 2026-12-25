@@ -36,11 +36,11 @@ const listChatsBodySchema = Schema.Struct({
 	cursor: Schema.NullOr(chatCursorSchema).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
 
-const getChatMessagesBodySchema = Schema.Struct({
+const listChatMessagesBodySchema = Schema.Struct({
 	chatId: chatIdSchema,
 });
 
-const fetchChatAgent = Effect.fnUntraced(function* (
+const fetchChatSession = Effect.fnUntraced(function* (
 	uid: string,
 	chatId: string,
 	request: Request,
@@ -50,8 +50,8 @@ const fetchChatAgent = Effect.fnUntraced(function* (
 	const env = yield* CloudflareEnv;
 	return yield* Effect.tryPromise({
 		try: async () => {
-			const agentStub = await getAgentByName(env.CHAT_AGENT, `${uid}:${chatId}`);
-			return agentStub.fetch(request);
+			const sessionStub = await getAgentByName(env.CHAT_AGENT, `${uid}:${chatId}`);
+			return sessionStub.fetch(request);
 		},
 		catch: errorMessage,
 	}).pipe(
@@ -85,7 +85,7 @@ export const handleChatAgentRequest = Effect.fn("handleChatAgentRequest")(functi
 		}
 	}
 
-	return yield* fetchChatAgent(
+	return yield* fetchChatSession(
 		user.uid,
 		chatId,
 		request,
@@ -105,16 +105,16 @@ export const handleListChatsRequest = Effect.fn("handleListChatsRequest")(functi
 	return Response.json(result);
 });
 
-export const handleGetChatMessagesRequest = Effect.fn("handleGetChatMessagesRequest")(function* (
+export const handleListChatMessagesRequest = Effect.fn("handleListChatMessagesRequest")(function* (
 	request: Request,
 	user: AuthUser,
 ) {
-	const { chatId } = yield* parseJsonBody(request, getChatMessagesBodySchema);
+	const { chatId } = yield* parseJsonBody(request, listChatMessagesBodySchema);
 	const chat = yield* getChatById(user.uid, chatId);
 	if (!chat) {
 		return yield* new NotFoundError({ message: "chat not found" });
 	}
-	const response = yield* fetchChatAgent(
+	const response = yield* fetchChatSession(
 		user.uid,
 		chatId,
 		new Request("https://chat-agent/get-messages"),
