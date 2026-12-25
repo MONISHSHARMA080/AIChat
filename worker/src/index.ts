@@ -4,7 +4,7 @@ import { upsertUser } from "./auth/users.ts";
 import { getUserUsage } from "./billing/revenuecat.ts";
 import {
 	handleChatAgentRequest,
-	handleGetChatMessagesRequest,
+	handleListChatMessagesRequest,
 	handleListChatsRequest,
 } from "./chat/handlers.ts";
 import { handleDownloadFileRequest, handleUploadFileRequest } from "./files/handlers.ts";
@@ -45,12 +45,12 @@ const routeRequest = Effect.fn("routeRequest")(function* (request: Request) {
 			return Response.json(yield* fetchModelCatalog());
 		case "/agents/chat-agent":
 			return yield* handleChatAgentRequest(request, user);
-		case "/chats":
+		case "/chats/list":
 			yield* assertMethod(request, "POST");
 			return yield* handleListChatsRequest(request, user);
-		case "/chats/messages":
+		case "/chats/messages/list":
 			yield* assertMethod(request, "POST");
-			return yield* handleGetChatMessagesRequest(request, user);
+			return yield* handleListChatMessagesRequest(request, user);
 		case "/files":
 			yield* assertMethod(request, "POST");
 			return yield* handleUploadFileRequest(request, user);

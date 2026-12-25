@@ -13,7 +13,7 @@ Read the relevant feature guide before driving a specific surface:
 - [Auth and Health](features/auth-and-health.md) — `GET /health`, Firebase JWT gate, `POST /auth/sync`
 - [Models and Usage](features/models-and-usage.md) — `GET /models` (Vercel AI Gateway catalog + cache) and `GET /usage` (RevenueCat coin balance)
 - [Files and R2](features/files-r2.md) — `POST /files` multipart upload, `POST /files/download`, R2 + D1 side effects
-- [Chat Streaming and Persistence](features/chat-streaming-and-persistence.md) — WebSocket `/agents/chat-agent`, tools, billing queue, `POST /chats`, `POST /chats/messages`
+- [Chat Streaming and Persistence](features/chat-streaming-and-persistence.md) — WebSocket `/agents/chat-agent`, tools, billing queue, `POST /chats/list`, `POST /chats/messages/list`
 
 ## Launch
 
@@ -33,7 +33,7 @@ Read the relevant feature guide before driving a specific surface:
    REVENUECAT_PROJECT_ID=...
    ```
 
-   - `GET /health`, auth-gate `401` checks, `POST /auth/sync`, `GET /models`, `POST /files`, `POST /files/download`, `POST /chats`, and `POST /chats/messages` work without `AI_GATEWAY_API_KEY` or `REVENUECAT_SECRET_API_KEY`.
+   - `GET /health`, auth-gate `401` checks, `POST /auth/sync`, `GET /models`, `POST /files`, `POST /files/download`, `POST /chats/list`, and `POST /chats/messages/list` work without `AI_GATEWAY_API_KEY` or `REVENUECAT_SECRET_API_KEY`.
    - `GET /usage` requires `REVENUECAT_SECRET_API_KEY` and a real `REVENUECAT_PROJECT_ID`.
    - WebSocket `/agents/chat-agent` turns require `AI_GATEWAY_API_KEY`, `REVENUECAT_SECRET_API_KEY`, a real `REVENUECAT_PROJECT_ID`, and a user coin balance `> 0`.
 
@@ -214,13 +214,13 @@ Run in dependency order (`POST /auth/sync` must precede `POST /files` and `/agen
    CHAT_ID=$(jq -r '.chatId' "$EVIDENCE_DIR/06-ws-frames.json")
 
    curl -sS -D "$EVIDENCE_DIR/07-chats-list.headers" -o "$EVIDENCE_DIR/07-chats-list.json" \
-     -X POST "${BASE_URL}/chats" \
+     -X POST "${BASE_URL}/chats/list" \
      -H "Authorization: Bearer ${FIREBASE_ID_TOKEN}" \
      -H "Content-Type: application/json" \
      -d '{"limit":10}'
 
    curl -sS -D "$EVIDENCE_DIR/08-chat-messages.headers" -o "$EVIDENCE_DIR/08-chat-messages.json" \
-     -X POST "${BASE_URL}/chats/messages" \
+     -X POST "${BASE_URL}/chats/messages/list" \
      -H "Authorization: Bearer ${FIREBASE_ID_TOKEN}" \
      -H "Content-Type: application/json" \
      -d "{\"chatId\":\"${CHAT_ID}\"}"
