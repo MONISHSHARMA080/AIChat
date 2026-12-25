@@ -21,7 +21,13 @@ class ModelsRepository @Inject constructor(
 		when (val result = api.listModels()) {
 			is Outcome.Err -> result
 			is Outcome.Ok -> {
-				modelDao.replaceAll(result.value.models)
+				val defaultRanks = result.value.defaultModels
+					.mapIndexed { index, model -> model.id to index }
+					.toMap()
+				val mergedModels = result.value.models.map { model ->
+					model.copy(defaultRank = defaultRanks[model.id])
+				}
+				modelDao.replaceAll(mergedModels)
 				Outcome.Ok(Unit)
 			}
 		}

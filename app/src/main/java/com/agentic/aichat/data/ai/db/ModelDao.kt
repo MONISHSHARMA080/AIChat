@@ -10,7 +10,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ModelDao {
-	@Query("SELECT * FROM models")
+	@Query(
+		"SELECT * FROM models ORDER BY CASE WHEN defaultRank IS NULL THEN 1 ELSE 0 END, defaultRank ASC, name ASC",
+	)
 	fun observeAll(): Flow<List<ModelDto>>
 
 	@Insert(onConflict = OnConflictStrategy.REPLACE)

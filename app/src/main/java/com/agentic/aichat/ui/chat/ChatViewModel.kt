@@ -107,6 +107,7 @@ class ChatViewModel @Inject constructor(
 		val failedTurn = currentState.pendingTurn?.takeIf { it.isFailed } ?: return
 		val currentModelId = currentState.chat?.modelId
 			?: currentState.newChatModelId
+			?: currentState.defaultModels.firstOrNull()?.id
 			?: currentState.models.firstOrNull()?.id
 			?: failedTurn.request.modelId
 		startTurn(failedTurn.request.copy(modelId = currentModelId))

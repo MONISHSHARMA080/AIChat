@@ -81,6 +81,7 @@ fun ModelPickerSheet(
 	onLevelSelected: (String) -> Unit,
 	onDismiss: () -> Unit,
 	models: List<ModelDto>,
+	defaultModels: List<ModelDto> = emptyList(),
 	modifier: Modifier = Modifier,
 ) {
 	val scheme = MaterialTheme.colorScheme
@@ -105,6 +106,7 @@ fun ModelPickerSheet(
 			when (current) {
 				PickerScreen.Models -> ModelsScreen(
 					models = models,
+					defaultModels = defaultModels,
 					selectedModel = selectedModel,
 					selectedLevel = selectedLevel,
 					onModelSelected = { model ->
@@ -146,6 +148,7 @@ private fun SheetScreenColumn(
 @Composable
 private fun ModelsScreen(
 	models: List<ModelDto>,
+	defaultModels: List<ModelDto>,
 	selectedModel: ModelDto,
 	selectedLevel: String,
 	onModelSelected: (ModelDto) -> Unit,
@@ -240,16 +243,45 @@ private fun ModelsScreen(
 				modifier = Modifier.padding(horizontal = 8.dp, vertical = 16.dp),
 			)
 		} else {
+			val defaultIds = remember(defaultModels) { defaultModels.map { it.id }.toSet() }
+			val otherModels = remember(filteredModels, defaultIds) {
+				filteredModels.filterNot { it.id in defaultIds }
+			}
 			LazyColumn(
 				modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
 				verticalArrangement = Arrangement.spacedBy(8.dp),
 			) {
-				items(filteredModels, key = { it.id }) { model ->
-					ModelRow(
-						model = model,
-						selected = model.id == selectedModel.id,
-						onClick = { onModelSelected(model) },
-					)
+				if (!isSearching && defaultModels.isNotEmpty()) {
+					item(key = "section-default") {
+						SectionLabel(text = "Default")
+					}
+					items(defaultModels, key = { "default-${it.id}" }) { model ->
+						ModelRow(
+							model = model,
+							selected = model.id == selectedModel.id,
+							onClick = { onModelSelected(model) },
+						)
+					}
+					if (otherModels.isNotEmpty()) {
+						item(key = "section-all") {
+							SectionLabel(text = "All models")
+						}
+						items(otherModels, key = { it.id }) { model ->
+							ModelRow(
+								model = model,
+								selected = model.id == selectedModel.id,
+								onClick = { onModelSelected(model) },
+							)
+						}
+					}
+				} else {
+					items(filteredModels, key = { it.id }) { model ->
+						ModelRow(
+							model = model,
+							selected = model.id == selectedModel.id,
+							onClick = { onModelSelected(model) },
+						)
+					}
 				}
 			}
 		}

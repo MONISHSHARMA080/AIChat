@@ -20,6 +20,9 @@ data class ChatUiState(
 	val isPaywallVisible: Boolean = false,
 	val isSignInVisible: Boolean = false,
 ) {
+	val defaultModels: List<ModelDto>
+		get() = models.filter { it.defaultRank != null }.sortedBy { it.defaultRank }
+
 	val isSending: Boolean get() = pendingTurn?.isFailed == false
 }
 
