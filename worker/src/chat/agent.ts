@@ -20,7 +20,7 @@ import {
 	type UIMessage,
 	type UIMessageChunk,
 } from "ai";
-import { Cause, Effect, Exit, Option, Predicate, Schema } from "effect";
+import { Cause, DateTime, Effect, Exit, Option, Predicate, Schema } from "effect";
 import { deductCoins, extractStepCostUsd, getUserUsage } from "../billing/revenuecat.ts";
 import {
 	deleteFiles,
@@ -28,6 +28,7 @@ import {
 	hydrateModelMessages,
 	type FileRow,
 } from "../files/storage.ts";
+import { fetchModelCatalog } from "../models/catalog.ts";
 import { requireEnv } from "../platform/env.ts";
 import {
 	errorMessage,
@@ -122,7 +123,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 	private activeTurns = new Map<string, ActiveTurn>();
 
 	private get identity(): { uid: string; chatId: string } {
-		const [uid, chatId] = this.name.split(":");
+		const [uid = "", chatId = ""] = this.name.split(":");
 		return { uid, chatId };
 	}
 
@@ -140,6 +141,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 				Effect.asVoid,
 			),
 			this.env,
+			this.ctx,
 		);
 	}
 
@@ -154,6 +156,19 @@ export class ChatAgent extends AIChatAgent<Env> {
 				const parsedBody = yield* decodeChatRequestBody(options?.body ?? {}).pipe(
 					Effect.mapError((error) => new InvalidArgumentError({ message: error.message })),
 				);
+				const catalog = yield* fetchModelCatalog();
+				const selectedModel = catalog.models.find((entry) => entry.id === parsedBody.model);
+				if (!selectedModel) {
+					return yield* new InvalidArgumentError({ message: "unsupported model" });
+				}
+				const requestedReasoning = parsedBody.reasoning ?? undefined;
+				if (
+					requestedReasoning &&
+					requestedReasoning !== "provider-default" &&
+					!selectedModel.reasoning.includes(requestedReasoning)
+				) {
+					return yield* new InvalidArgumentError({ message: "unsupported reasoning level" });
+				}
 				const gatewayApiKey = yield* requireEnv("AI_GATEWAY_API_KEY");
 				const coinBalance = (yield* getUserUsage(uid)).balance;
 				if (coinBalance <= 0) {
@@ -161,14 +176,15 @@ export class ChatAgent extends AIChatAgent<Env> {
 				}
 				const hydratedMessages = yield* hydrateModelMessages(currentMessages, uid);
 				return {
-					model: parsedBody.model,
-					reasoning: parsedBody.reasoning ?? undefined,
+					model: selectedModel.id,
+					reasoning: requestedReasoning,
 					gatewayApiKey,
 					coinBalance,
 					hydratedMessages,
 				};
 			}),
 			this.env,
+			this.ctx,
 		);
 
 		const latestUserMessage = currentMessages.findLast((message) => message.role === "user");
@@ -220,6 +236,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 	}): Promise<Response> {
 		const tools = createChatTools({
 			env: this.env,
+			ctx: this.ctx,
 			uid: params.uid,
 			chatId: params.chatId,
 			attachedFileIds: params.turn.attachedFileIds,
@@ -302,7 +319,11 @@ export class ChatAgent extends AIChatAgent<Env> {
 		}
 
 		const idempotencyKey = `${turn.requestId}:step:${turn.stepIndex}`;
-		const exit = await runAgentEffectExit(deductCoins(uid, stepCostUsd, idempotencyKey), this.env);
+		const exit = await runAgentEffectExit(
+			deductCoins(uid, stepCostUsd, idempotencyKey),
+			this.env,
+			this.ctx,
+		);
 
 		if (Exit.isFailure(exit)) {
 			const errorOption = Cause.findErrorOption(exit.cause);
@@ -353,7 +374,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 
 		const { uid, chatId } = this.identity;
 		if (result.status !== "completed" || turn.billingError !== null) {
-			await runAgentEffectExit(deleteFiles(turn.generatedFiles), this.env);
+			await runAgentEffectExit(deleteFiles(turn.generatedFiles), this.env, this.ctx);
 			return;
 		}
 
@@ -362,15 +383,18 @@ export class ChatAgent extends AIChatAgent<Env> {
 			(turn.generatedFiles.length > 0 ? "[file]" : "");
 
 		await runAgentEffectExit(
-			saveChatTurn({
-				userId: uid,
-				chatId,
-				title: turn.title,
-				modelId: turn.modelId,
-				preview,
-				at: Date.now(),
-				attachedFileIds: turn.attachedFileIds,
-				generatedFiles: turn.generatedFiles,
+			Effect.gen(function* () {
+				const at = DateTime.toEpochMillis(yield* DateTime.now);
+				yield* saveChatTurn({
+					userId: uid,
+					chatId,
+					title: turn.title,
+					modelId: turn.modelId,
+					preview,
+					at,
+					attachedFileIds: turn.attachedFileIds,
+					generatedFiles: turn.generatedFiles,
+				});
 			}).pipe(
 				Effect.tapCause((cause) =>
 					Effect.logError("chat_turn_save_failed").pipe(
@@ -380,6 +404,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 				),
 			),
 			this.env,
+			this.ctx,
 		);
 	}
 }

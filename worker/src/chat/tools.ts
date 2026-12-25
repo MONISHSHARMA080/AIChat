@@ -1,5 +1,5 @@
 import { jsonSchema, tool } from "ai";
-import { Effect, Schema } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 import {
 	fileUrlForId,
 	getFileObject,
@@ -17,6 +17,7 @@ const MAX_GENERATED_FILES_PER_TURN = 10;
 
 interface ChatToolContext {
 	env: Env;
+	ctx: Pick<ExecutionContext, "waitUntil">;
 	uid: string;
 	chatId: string;
 	attachedFileIds: readonly string[];
@@ -35,10 +36,7 @@ const listChatFilesInputSchema = jsonSchema<Record<string, never>>(
 	},
 	{
 		validate: (value) =>
-			typeof value === "object" &&
-			value !== null &&
-			!Array.isArray(value) &&
-			Object.keys(value).length === 0
+			Predicate.isObject(value) && Object.keys(value).length === 0
 				? { success: true, value: {} }
 				: { success: false, error: new Error("Expected an empty object") },
 	},
@@ -86,6 +84,7 @@ function createListChatFilesTool(context: ChatToolContext) {
 					return { files: [...filesById.values()] };
 				}),
 				context.env,
+				context.ctx,
 			),
 	});
 }
@@ -144,6 +143,7 @@ function createReadChatFileTool(context: ChatToolContext) {
 					};
 				}),
 				context.env,
+				context.ctx,
 			),
 	});
 }
@@ -186,6 +186,7 @@ function createTextFileTool(context: ChatToolContext) {
 					};
 				}),
 				context.env,
+				context.ctx,
 			),
 	});
 }

@@ -37,19 +37,25 @@ export async function runWorkerEffect(
 }
 
 export function runAgentEffectExit<A, E>(
-	effect: Effect.Effect<A, E, CloudflareEnv>,
+	effect: Effect.Effect<A, E, CloudflareEnv | WorkerExecutionContext>,
 	env: Env,
+	ctx: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Exit.Exit<A, E>> {
 	return Effect.runPromiseExit(
-		effect.pipe(Effect.provideService(CloudflareEnv, env), Effect.provide(jsonLoggerLayer)),
+		effect.pipe(
+			Effect.provideService(CloudflareEnv, env),
+			Effect.provideService(WorkerExecutionContext, ctx),
+			Effect.provide(jsonLoggerLayer),
+		),
 	);
 }
 
 export async function runAgentEffect<A>(
-	effect: Effect.Effect<A, AppError, CloudflareEnv>,
+	effect: Effect.Effect<A, AppError, CloudflareEnv | WorkerExecutionContext>,
 	env: Env,
+	ctx: Pick<ExecutionContext, "waitUntil">,
 ): Promise<A> {
-	const exit = await runAgentEffectExit(effect, env);
+	const exit = await runAgentEffectExit(effect, env, ctx);
 	if (Exit.isSuccess(exit)) {
 		return exit.value;
 	}

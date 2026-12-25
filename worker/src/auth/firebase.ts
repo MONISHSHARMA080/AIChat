@@ -1,4 +1,4 @@
-import { Data, Effect, Schema } from "effect";
+import { DateTime, Effect, Schema } from "effect";
 import { createRemoteJWKSet, errors, jwtVerify } from "jose";
 import { REQUEST_TIMEOUT_MS, requireEnv } from "../platform/env.ts";
 import { errorMessage, UnauthenticatedError, UnavailableError } from "../platform/errors.ts";
@@ -19,9 +19,12 @@ export interface AuthUser {
 	isAnonymous: boolean;
 }
 
-class FirebaseJwksError extends Data.TaggedError("FirebaseJwksError")<{
-	readonly detail: string;
-}> {}
+class FirebaseJwksError extends Schema.TaggedError<
+	FirebaseJwksError,
+	{ readonly brand: unique symbol }
+>()("FirebaseJwksError", {
+	detail: Schema.String,
+}) {}
 
 const firebaseJwtPayloadSchema = Schema.Struct({
 	sub: Schema.NonEmptyString,
@@ -98,7 +101,7 @@ export const authenticateRequest = Effect.fn("authenticateRequest")(function* (r
 	}
 
 	const payload = yield* verifyFirebaseToken(token, firebaseProjectId);
-	const nowSeconds = Math.floor(Date.now() / 1000);
+	const nowSeconds = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / 1000);
 	if (payload.iat > nowSeconds + AUTH_CLOCK_SKEW_SECONDS) {
 		return yield* new UnauthenticatedError({ message: "invalid auth token issue time" });
 	}

@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { DateTime, Effect } from "effect";
 import { queryD1 } from "../platform/d1.ts";
 import { CloudflareEnv } from "../platform/env.ts";
 import { InternalError } from "../platform/errors.ts";
@@ -33,7 +33,7 @@ export const upsertUser = Effect.fn("upsertUser")(function* (
 	user: AuthUser,
 ): Effect.fn.Return<SyncedUser, InternalError, CloudflareEnv> {
 	const env = yield* CloudflareEnv;
-	const now = Date.now();
+	const now = DateTime.toEpochMillis(yield* DateTime.now);
 	const row = yield* queryD1(
 		"upsertUser",
 		() =>

@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { isFileUIPart, type UIMessage } from "ai";
-import { Effect, Predicate } from "effect";
+import { DateTime, Effect, Predicate } from "effect";
 import { queryD1 } from "../platform/d1.ts";
 import { CloudflareEnv } from "../platform/env.ts";
 import { errorMessage, InternalError } from "../platform/errors.ts";
@@ -118,7 +118,7 @@ export const storeFile = Effect.fn("storeFile")(function* (input: StoreFileInput
 		mimeType: safeMimeType,
 		size: input.bytes.byteLength,
 		r2Key,
-		createdAt: Date.now(),
+		createdAt: DateTime.toEpochMillis(yield* DateTime.now),
 	} satisfies FileRow;
 });
 

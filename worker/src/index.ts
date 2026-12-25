@@ -8,7 +8,7 @@ import {
 	handleListChatsRequest,
 } from "./chat/handlers.ts";
 import { handleDownloadFileRequest, handleUploadFileRequest } from "./files/handlers.ts";
-import { fetchAvailableModels } from "./models/catalog.ts";
+import { fetchModelCatalog } from "./models/catalog.ts";
 import { MethodNotAllowedError, NotFoundError } from "./platform/errors.ts";
 import { runWorkerEffect } from "./platform/runtime.ts";
 
@@ -42,7 +42,7 @@ const routeRequest = Effect.fn("routeRequest")(function* (request: Request) {
 			return Response.json(yield* getUserUsage(user.uid));
 		case "/models":
 			yield* assertMethod(request, "GET");
-			return Response.json({ models: yield* fetchAvailableModels() });
+			return Response.json(yield* fetchModelCatalog());
 		case "/agents/chat-agent":
 			return yield* handleChatAgentRequest(request, user);
 		case "/chats":
