@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class ListModelsResponseDto(
+	val defaultModels: List<ModelDto> = emptyList(),
 	val models: List<ModelDto> = emptyList(),
 )
 
@@ -19,6 +20,7 @@ data class ModelDto(
 	val reasoning: List<String> = emptyList(),
 	val provider: String = "",
 	val logoUrl: String? = null,
+	val defaultRank: Int? = null,
 )
 
 @Serializable

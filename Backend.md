@@ -17,7 +17,7 @@ Cloudflare Worker in `worker/` for chatting with any LLM through Vercel AI Gatew
   * `src/platform/` (`d1.ts`, `env.ts`, `errors.ts`, `http.ts`, `runtime.ts`) shared Effect runtime, D1 wrapper, env helpers, `Schema.TaggedError` definitions, and JSON body parsing.
   * `src/auth/` (`firebase.ts`, `users.ts`) Firebase JWT verification with `effect/Schema` and D1 user sync.
   * `src/billing/` (`revenuecat.ts`) RevenueCat usage lookup, per-step coin deduction, and gateway cost extraction.
-  * `src/models/` (`catalog.ts`) Vercel AI Gateway model catalog fetching and Cache API caching via `waitUntilEffect`.
+  * `src/models/` (`catalog.ts`) Vercel AI Gateway model catalog fetching (`{ defaultModels, models }`), Cache API caching with `MODEL_CACHE_TTL_HOURS` TTL validation via `waitUntilEffect`, shared by `GET /models` and `ChatAgent`.
   * `src/files/` (`storage.ts`, `handlers.ts`) R2/D1 file storage, message attachment hydration, and upload/download handlers.
   * `src/chat/` (`agent.ts`, `tools.ts`, `repository.ts`, `handlers.ts`) `ChatAgent` Durable Object, AI SDK tools, D1 chat persistence, and HTTP/WebSocket handlers.
 * Keep `ChatAgent` thin and enforce module import boundaries via `worker/vite.config.ts`.

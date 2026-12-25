@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from "effect";
+import { DateTime, Effect, Option, Predicate, Schema } from "effect";
 import {
 	CloudflareEnv,
 	parsePositiveNumberEnv,
@@ -8,7 +8,13 @@ import {
 import { errorMessage, InternalError, UnavailableError } from "../platform/errors.ts";
 
 const VERCEL_AI_GATEWAY_MODELS_URL = "https://ai-gateway.vercel.sh/v1/models";
-const MODEL_CATALOG_CACHE_URL = "https://cache.aichat.internal/ai-models/catalog-v2";
+const MODEL_CATALOG_CACHE_URL = "https://cache.aichat.internal/ai-models/catalog-v3";
+
+const DEFAULT_MODEL_IDS = [
+	"openai/gpt-6-sol",
+	"anthropic/claude-opus-5.5",
+	"google/gemini-4-neon",
+] as const;
 
 const gatewayModelsSchema = Schema.Struct({
 	data: Schema.Array(
@@ -39,39 +45,41 @@ const gatewayModelsSchema = Schema.Struct({
 	),
 });
 
-export interface ModelPricing {
-	input: number;
-	output: number;
-}
+const modelPricingSchema = Schema.Struct({
+	input: Schema.Finite,
+	output: Schema.Finite,
+});
 
-export interface ModelInfo {
-	id: string;
-	name: string;
-	description: string | null;
-	pricing: ModelPricing | null;
-	reasoning: readonly string[];
-	provider: string;
-	logoUrl: string | null;
-}
+const modelInfoSchema = Schema.Struct({
+	id: Schema.String,
+	name: Schema.String,
+	description: Schema.NullOr(Schema.String),
+	pricing: Schema.NullOr(modelPricingSchema),
+	reasoning: Schema.Array(Schema.String),
+	provider: Schema.String,
+	logoUrl: Schema.NullOr(Schema.String),
+});
 
-const cachedModelsSchema = Schema.Array(
-	Schema.Struct({
-		id: Schema.String,
-		name: Schema.String,
-		description: Schema.NullOr(Schema.String),
-		pricing: Schema.NullOr(Schema.Struct({ input: Schema.Finite, output: Schema.Finite })),
-		reasoning: Schema.Array(Schema.String),
-		provider: Schema.String,
-		logoUrl: Schema.NullOr(Schema.String),
-	}),
-);
+const modelCatalogSchema = Schema.Struct({
+	defaultModels: Schema.Array(modelInfoSchema),
+	models: Schema.Array(modelInfoSchema),
+});
+
+const cachedCatalogSchema = Schema.Struct({
+	fetchedAt: Schema.Finite,
+	catalog: modelCatalogSchema,
+});
+
+export type ModelPricing = (typeof modelPricingSchema)["Type"];
+export type ModelInfo = (typeof modelInfoSchema)["Type"];
+export type ModelCatalog = (typeof modelCatalogSchema)["Type"];
 
 const priceSchema = Schema.Union([Schema.Finite, Schema.FiniteFromString]).check(
 	Schema.isGreaterThanOrEqualTo(0),
 );
 
 const decodeGatewayModels = Schema.decodeUnknownEffect(gatewayModelsSchema);
-const decodeCachedModelsOption = Schema.decodeUnknownOption(cachedModelsSchema);
+const decodeCachedCatalogOption = Schema.decodeUnknownOption(cachedCatalogSchema);
 const decodePriceOption = Schema.decodeUnknownOption(priceSchema);
 
 const getModelCatalogConfig = Effect.fnUntraced(function* () {
@@ -100,11 +108,11 @@ function parsePrice(value: string | number | null | undefined): number | null {
 	return Option.getOrNull(decodePriceOption(value));
 }
 
-function mapGatewayModels(
+function buildModelCatalog(
 	entries: (typeof gatewayModelsSchema)["Type"]["data"],
 	logoBaseUrl: URL | null,
-): ModelInfo[] {
-	return entries
+): ModelCatalog {
+	const models: ModelInfo[] = entries
 		.filter((entry) => (entry.type ?? "language") === "language")
 		.map((entry) => {
 			const input = parsePrice(entry.pricing?.input);
@@ -125,17 +133,32 @@ function mapGatewayModels(
 					: null,
 			};
 		});
+
+	const modelsById = new Map(models.map((model) => [model.id, model]));
+	const matchedDefaults = DEFAULT_MODEL_IDS.map((id) => modelsById.get(id)).filter(
+		Predicate.isNotUndefined,
+	);
+	const defaultModels =
+		matchedDefaults.length > 0 ? matchedDefaults : models.slice(0, DEFAULT_MODEL_IDS.length);
+
+	return { defaultModels, models };
 }
 
-const readCachedModels = Effect.fnUntraced(
-	function* (cacheKeyRequest: Request) {
+const readCachedCatalog = Effect.fnUntraced(
+	function* (cacheKeyRequest: Request, nowMs: number, cacheTtlMs: number) {
 		const cachedResponse = yield* Effect.tryPromise(() => caches.default.match(cacheKeyRequest));
 		if (!cachedResponse) {
 			return null;
 		}
 		const body = yield* Effect.tryPromise((): Promise<unknown> => cachedResponse.json());
-		const parsedCache = decodeCachedModelsOption(body);
-		return Option.isSome(parsedCache) ? parsedCache.value : null;
+		const parsedCache = decodeCachedCatalogOption(body);
+		if (Option.isNone(parsedCache)) {
+			return null;
+		}
+		if (nowMs - parsedCache.value.fetchedAt >= cacheTtlMs) {
+			return null;
+		}
+		return parsedCache.value.catalog;
 	},
 	Effect.catch((error) =>
 		Effect.logWarning("model_catalog_cache_read_failed").pipe(
@@ -186,24 +209,26 @@ const fetchGatewayModels = Effect.fnUntraced(function* () {
 	);
 });
 
-export const fetchAvailableModels = Effect.fn("fetchAvailableModels")(function* () {
+export const fetchModelCatalog = Effect.fn("fetchModelCatalog")(function* () {
 	const config = yield* getModelCatalogConfig();
 	const cacheTtlSeconds = Math.max(1, Math.floor(config.cacheTtlHours * 3600));
+	const cacheTtlMs = cacheTtlSeconds * 1000;
+	const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
 	const cacheKeyRequest = new Request(MODEL_CATALOG_CACHE_URL, { method: "GET" });
 
-	const cached = yield* readCachedModels(cacheKeyRequest);
+	const cached = yield* readCachedCatalog(cacheKeyRequest, nowMs, cacheTtlMs);
 	if (cached) {
 		return cached;
 	}
 
 	const parsedCatalog = yield* fetchGatewayModels();
-	const models = mapGatewayModels(parsedCatalog.data, config.logoBaseUrl);
+	const catalog = buildModelCatalog(parsedCatalog.data, config.logoBaseUrl);
 
 	yield* waitUntilEffect(
 		Effect.tryPromise(() =>
 			caches.default.put(
 				cacheKeyRequest,
-				new Response(JSON.stringify(models), {
+				new Response(JSON.stringify({ fetchedAt: nowMs, catalog }), {
 					headers: {
 						"Content-Type": "application/json",
 						"Cache-Control": `public, max-age=${cacheTtlSeconds}`,
@@ -219,5 +244,5 @@ export const fetchAvailableModels = Effect.fn("fetchAvailableModels")(function* 
 		),
 	);
 
-	return models;
+	return catalog;
 });

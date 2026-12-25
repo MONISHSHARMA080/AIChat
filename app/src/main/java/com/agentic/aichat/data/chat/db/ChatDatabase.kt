@@ -11,7 +11,7 @@ import com.agentic.aichat.data.chat.db.entity.MessageEntity
 
 @Database(
 	entities = [ChatEntity::class, MessageEntity::class, ModelDto::class],
-	version = 1,
+	version = 2,
 	exportSchema = false,
 )
 @ColumnTypeConverters(ModelConverters::class, ChatConverters::class)

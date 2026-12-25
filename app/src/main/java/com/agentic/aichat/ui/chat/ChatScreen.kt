@@ -176,7 +176,7 @@ private fun ChatScreenContent(
 	var draft by remember { mutableStateOf("") }
 	var stagedImage by remember { mutableStateOf(false) }
 	var sentCount by rememberSaveable { mutableIntStateOf(0) }
-	val effectiveModelId = state.chat?.modelId ?: state.newChatModelId ?: models.firstOrNull()?.id
+	val effectiveModelId = state.chat?.modelId ?: state.newChatModelId ?: state.defaultModels.firstOrNull()?.id ?: models.firstOrNull()?.id
 	val selectedModel = models.firstOrNull { it.id == effectiveModelId } ?: models.firstOrNull()
 	val supportsReasoning = selectedModel?.reasoning?.isNotEmpty() == true
 	val levels = if (supportsReasoning) selectedModel.reasoning else emptyList()
@@ -460,6 +460,7 @@ private fun ChatScreenContent(
 					onLevelSelected = { selectedLevel = it },
 					onDismiss = { showModelSheet = false },
 					models = models,
+					defaultModels = state.defaultModels,
 				)
 			}
 		}
