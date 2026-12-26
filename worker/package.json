@@ -12,6 +12,7 @@
 	},
 	"dependencies": {
 		"@cloudflare/ai-chat": "^0.12.3",
+		"@cloudflare/sandbox": "0.13.0-next.830.1",
 		"agents": "^0.34.0",
 		"ai": "^7.0.179",
 		"effect": "^4.2.1",

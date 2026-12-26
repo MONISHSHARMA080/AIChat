@@ -1,5 +1,13 @@
-import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import { bindings, defineConfig, defineContainer, defineWorker, exports } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+const sandboxContainer = defineContainer({
+	name: "aichat-sandbox",
+	image: { dockerfile: "./Dockerfile" },
+	instanceType: "basic",
+	maxInstances: 20,
+	schedulingPolicy: "regional",
+});
 
 const chatWorkerBase = defineWorker({
 	name: "aichat-worker",
@@ -14,6 +22,10 @@ const chatWorkerBase = defineWorker({
 	},
 	exports: {
 		ChatAgent: exports.durableObject({ storage: "sqlite" }),
+		Sandbox: exports.durableObject({
+			storage: "sqlite",
+			container: sandboxContainer,
+		}),
 	},
 });
 
@@ -27,6 +39,10 @@ export default defineConfig({
 				worker: chatWorkerBase,
 				exportName: "ChatAgent",
 			}),
+			SANDBOX: bindings.durableObject({
+				worker: chatWorkerBase,
+				exportName: "Sandbox",
+			}),
 			FIREBASE_PROJECT_ID: bindings.text("aichat-8d4f3"),
 			REVENUECAT_PROJECT_ID: bindings.secret(),
 			REVENUECAT_COIN_CODE: bindings.text("COIN"),
@@ -37,4 +53,5 @@ export default defineConfig({
 			REVENUECAT_SECRET_API_KEY: bindings.secret(),
 		},
 	},
+	containers: [sandboxContainer],
 });

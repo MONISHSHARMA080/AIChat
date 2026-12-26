@@ -13,6 +13,7 @@ import { ModelCatalogService } from "./models/catalog.ts";
 import { MethodNotAllowedError, NotFoundError } from "./platform/errors.ts";
 import { runWorkerEffect } from "./platform/runtime.ts";
 
+export { Sandbox } from "@cloudflare/sandbox";
 export { ChatAgent } from "./chat/agent.ts";
 
 function assertMethod(request: Request, method: string) {

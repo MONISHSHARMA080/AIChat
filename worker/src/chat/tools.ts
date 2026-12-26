@@ -10,11 +10,19 @@ import {
 } from "../files/storage.ts";
 import type { AppError } from "../platform/errors.ts";
 import { ChatRepository } from "./repository.ts";
+import {
+	ChatSandbox,
+	DEFAULT_BASH_TIMEOUT_MS,
+	MAX_BASH_TIMEOUT_MS,
+	MIN_BASH_TIMEOUT_MS,
+} from "./sandbox.ts";
 
 const MAX_GENERATED_FILES_PER_TURN = 10;
+const MAX_BASH_COMMAND_CHARS = 16_000;
+const MAX_BASH_CWD_CHARS = 512;
 
 export type ChatToolRunner = <A>(
-	effect: Effect.Effect<A, AppError, ChatRepository | FileStorage>,
+	effect: Effect.Effect<A, AppError, ChatRepository | FileStorage | ChatSandbox>,
 ) => Promise<A>;
 
 interface ChatToolContext {
@@ -54,6 +62,24 @@ const createTextFileInputSchema = toToolInputSchema(
 		name: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
 		mimeType: Schema.NonEmptyString.pipe(Schema.withDecodingDefault(Effect.succeed("text/plain"))),
 		content: Schema.NonEmptyString,
+	}),
+);
+
+const runBashInputSchema = toToolInputSchema(
+	Schema.Struct({
+		command: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_BASH_COMMAND_CHARS)),
+		cwd: Schema.optionalKey(
+			Schema.NullOr(
+				Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_BASH_CWD_CHARS)),
+			),
+		),
+		timeoutMs: Schema.optionalKey(
+			Schema.NullOr(
+				Schema.Int.check(
+					Schema.isBetween({ minimum: MIN_BASH_TIMEOUT_MS, maximum: MAX_BASH_TIMEOUT_MS }),
+				),
+			),
+		),
 	}),
 );
 
@@ -185,10 +211,39 @@ function createTextFileTool(context: ChatToolContext) {
 	});
 }
 
+function createRunBashTool(context: ChatToolContext) {
+	return tool({
+		description:
+			"Run a bash command in an isolated Linux sandbox (default cwd is this chat's workspace directory under /workspace; timeout defaults to 30s, range 1s-60s). Each invocation runs in a fresh shell; files written in the workspace persist across calls within the sandbox.",
+		inputSchema: runBashInputSchema,
+		execute: ({ command, cwd, timeoutMs }, { abortSignal }) =>
+			context.runEffect(
+				Effect.gen(function* () {
+					const sandbox = yield* ChatSandbox;
+					return yield* sandbox
+						.runBash({
+							uid: context.uid,
+							chatId: context.chatId,
+							command,
+							cwd: cwd ?? undefined,
+							timeoutMs: timeoutMs ?? DEFAULT_BASH_TIMEOUT_MS,
+							abortSignal,
+						})
+						.pipe(
+							Effect.catchTag("InvalidArgumentError", (error) =>
+								Effect.succeed({ error: error.message }),
+							),
+						);
+				}).pipe(Effect.withSpan("ChatTools.runBash")),
+			),
+	});
+}
+
 export function createChatTools(context: ChatToolContext) {
 	return {
 		listChatFiles: createListChatFilesTool(context),
 		readChatFile: createReadChatFileTool(context),
 		createTextFile: createTextFileTool(context),
+		runBash: createRunBashTool(context),
 	};
 }
