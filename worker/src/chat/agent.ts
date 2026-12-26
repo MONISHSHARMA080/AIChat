@@ -39,7 +39,7 @@ import { ChatRepository } from "./repository.ts";
 import { createChatTools } from "./tools.ts";
 
 const AGENT_INSTRUCTIONS =
-	"You are a concise, helpful AI assistant. You have tools to inspect chat files and create downloadable text files. Use tools only when they genuinely help answer the user's request.";
+	"You are a concise, helpful AI assistant. You have tools to inspect chat files, create downloadable text files, and execute Linux bash commands in an isolated sandbox (default working directory is a per-chat folder under /workspace, with bash, Python 3, Node.js, Bun, git, curl, and jq). Use tools only when they genuinely help answer the user's request.";
 
 const MAX_AGENT_STEPS = 25;
 
@@ -283,7 +283,8 @@ export class ChatAgent extends AIChatAgent<Env> {
 			instructions: `${AGENT_INSTRUCTIONS} Current UTC date: ${params.utcDate}.`,
 			messages: modelMessages,
 			tools,
-			timeout: { totalMs: 300_000, stepMs: 120_000, chunkMs: 30_000 },
+			toolCallConcurrency: 1,
+			timeout: { totalMs: 300_000, stepMs: 180_000, chunkMs: 30_000 },
 			stopWhen: [
 				isStepCount(MAX_AGENT_STEPS),
 				() => turnAbortController.signal.aborted || params.turn.remainingCoins <= 0,
