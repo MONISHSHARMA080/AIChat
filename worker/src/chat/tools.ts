@@ -100,7 +100,10 @@ function createReadChatFileTool(context: ChatToolContext) {
 					const files = yield* FileStorage;
 					const generated = context.generatedFiles.find((entry) => entry.id === fileId);
 					const file =
-						generated ?? Option.getOrUndefined(yield* chats.getChatFileById(context.uid, context.chatId, fileId));
+						generated ??
+						Option.getOrUndefined(
+							yield* chats.getChatFileById(context.uid, context.chatId, fileId),
+						);
 					if (!file) {
 						return { found: false, error: "file not found" };
 					}

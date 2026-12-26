@@ -15,7 +15,8 @@
 			{
 				"name": "@effect/language-service",
 				"diagnosticSeverity": {
-					"floatingEffect": "error"
+					"floatingEffect": "error",
+					"unstableApiUsage": "off"
 				}
 			}
 		]

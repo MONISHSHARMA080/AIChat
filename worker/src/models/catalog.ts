@@ -174,10 +174,7 @@ const readCachedCatalog = Effect.fnUntraced(
 export class ModelCatalogService extends Context.Service<
 	ModelCatalogService,
 	{
-		readonly fetchModelCatalog: () => Effect.Effect<
-			ModelCatalog,
-			InternalError | UnavailableError
-		>;
+		readonly fetchModelCatalog: Effect.Effect<ModelCatalog, InternalError | UnavailableError>;
 	}
 >()("aichat/models/ModelCatalogService") {
 	static readonly layer = Layer.effect(
@@ -190,7 +187,7 @@ export class ModelCatalogService extends Context.Service<
 				HttpClient.timeout(REQUEST_TIMEOUT),
 			);
 
-			const fetchModelCatalog = Effect.fn("ModelCatalogService.fetchModelCatalog")(function* () {
+			const fetchModelCatalog = Effect.gen(function* () {
 				const config = yield* getModelCatalogConfig().pipe(
 					Effect.provideService(CloudflareEnv, env),
 				);
@@ -237,7 +234,7 @@ export class ModelCatalogService extends Context.Service<
 				).pipe(Effect.provideService(WorkerExecutionContext, ctx));
 
 				return catalog;
-			});
+			}).pipe(Effect.withSpan("ModelCatalogService.fetchModelCatalog"));
 
 			return ModelCatalogService.of({ fetchModelCatalog });
 		}),

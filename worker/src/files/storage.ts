@@ -151,7 +151,9 @@ function makeHydrateModelMessages(
 								Effect.annotateLogs({ uid, fileId, error }),
 							),
 						),
-						Effect.mapError(() => new InternalError({ message: "failed to load chat attachments" })),
+						Effect.mapError(
+							() => new InternalError({ message: "failed to load chat attachments" }),
+						),
 					);
 					const base64 = Buffer.from(arrayBuffer).toString("base64");
 					return [fileId, { mimeType, url: `data:${mimeType};base64,${base64}` }] as const;
