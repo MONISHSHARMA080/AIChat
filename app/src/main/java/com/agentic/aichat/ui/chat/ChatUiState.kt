@@ -5,6 +5,20 @@ import com.agentic.aichat.data.chat.db.entity.ChatAttachment
 import com.agentic.aichat.data.chat.db.entity.ChatEntity
 import com.agentic.aichat.data.chat.db.entity.MessageEntity
 
+sealed interface FilePreviewContent {
+	data object Loading : FilePreviewContent
+	data class Image(val uri: String) : FilePreviewContent
+	data class Text(val text: String, val isTruncated: Boolean = false) : FilePreviewContent
+	data object Unsupported : FilePreviewContent
+	data class Error(val message: String) : FilePreviewContent
+}
+
+data class FilePreviewState(
+	val attachment: ChatAttachment,
+	val content: FilePreviewContent,
+	val shareUri: String? = null,
+)
+
 data class ChatUiState(
 	val models: List<ModelDto> = emptyList(),
 	val isLoadingModels: Boolean = true,
@@ -16,6 +30,7 @@ data class ChatUiState(
 	val fileUris: Map<String, String> = emptyMap(),
 	val loadingFiles: Set<String> = emptySet(),
 	val failedFiles: Set<String> = emptySet(),
+	val filePreview: FilePreviewState? = null,
 	val errorMessage: String? = null,
 	val isPaywallVisible: Boolean = false,
 	val isSignInVisible: Boolean = false,

@@ -6,6 +6,7 @@ import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.ai.ModelsRepository
 import com.agentic.aichat.data.auth.AuthRepository
 import com.agentic.aichat.data.chat.ChatError
+import com.agentic.aichat.data.chat.ChatFileStore
 import com.agentic.aichat.data.chat.ChatRepository
 import com.agentic.aichat.data.chat.SendMessageEvent
 import com.agentic.aichat.data.chat.db.entity.ChatAttachment
@@ -26,6 +27,7 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class ChatViewModel @Inject constructor(
 	private val chatRepository: ChatRepository,
+	private val fileStore: ChatFileStore,
 	private val modelsRepository: ModelsRepository,
 	private val authRepository: AuthRepository,
 ) : ViewModel() {
@@ -36,6 +38,7 @@ class ChatViewModel @Inject constructor(
 	private var sendJob: Job? = null
 	private var syncMessagesJob: Job? = null
 	private var refreshModelsJob: Job? = null
+	private var previewJob: Job? = null
 
 	init {
 		viewModelScope.launch {
@@ -71,13 +74,17 @@ class ChatViewModel @Inject constructor(
 		if (chatId == activeChatId.value) return
 		sendJob?.cancel()
 		syncMessagesJob?.cancel()
+		previewJob?.cancel()
 		activeChatId.value = chatId
 		_uiState.update {
 			it.copy(
 				chat = null,
 				messages = emptyList(),
 				pendingTurn = null,
+				fileUris = emptyMap(),
+				loadingFiles = emptySet(),
 				failedFiles = emptySet(),
+				filePreview = null,
 				errorMessage = null,
 				newChatModelId = if (chatId != null) null else it.newChatModelId,
 			)
@@ -99,40 +106,28 @@ class ChatViewModel @Inject constructor(
 		if (_uiState.value.isSending) return
 		val trimmedRequest = request.copy(text = request.text.trim())
 		if (trimmedRequest.text.isEmpty() && trimmedRequest.attachments.isEmpty()) return
-		startTurn(trimmedRequest)
-	}
-
-	fun retryFailedMessage() {
-		val currentState = _uiState.value
-		val failedTurn = currentState.pendingTurn?.takeIf { it.isFailed } ?: return
-		val currentModelId = currentState.chat?.modelId
-			?: currentState.newChatModelId
-			?: currentState.defaultModels.firstOrNull()?.id
-			?: currentState.models.firstOrNull()?.id
-			?: failedTurn.request.modelId
-		startTurn(failedTurn.request.copy(modelId = currentModelId))
-	}
-
-	private fun startTurn(request: SendRequest) {
 		if (!authRepository.isSignedIn) {
 			_uiState.update { it.copy(isSignInVisible = true) }
 			return
 		}
-		_uiState.update { it.copy(pendingTurn = PendingTurn(request), errorMessage = null) }
+		_uiState.update { it.copy(pendingTurn = PendingTurn(trimmedRequest), errorMessage = null) }
 		sendJob = viewModelScope.launch {
 			chatRepository.sendMessage(
 				chatId = activeChatId.value,
-				text = request.text,
-				modelId = request.modelId,
-				reasoning = request.reasoning?.ifBlank { null },
-				attachments = request.attachments,
+				text = trimmedRequest.text,
+				modelId = trimmedRequest.modelId,
+				reasoning = trimmedRequest.reasoning?.ifBlank { null },
+				attachments = trimmedRequest.attachments,
 			).collect { event ->
 				when (event) {
 					is SendMessageEvent.ReplyChunk -> _uiState.update { state ->
 						state.copy(pendingTurn = state.pendingTurn?.let { it.copy(replyText = it.replyText + event.text) })
 					}
-					is SendMessageEvent.ReplyFile -> _uiState.update { state ->
-						state.copy(pendingTurn = state.pendingTurn?.let { it.copy(replyFiles = it.replyFiles + event.attachment) })
+					is SendMessageEvent.ReplyFile -> {
+						_uiState.update { state ->
+							state.copy(pendingTurn = state.pendingTurn?.let { it.copy(replyFiles = it.replyFiles + event.attachment) })
+						}
+						resolveFile(event.attachment)
 					}
 					is SendMessageEvent.Saved -> {
 						_uiState.update { state ->
@@ -145,23 +140,22 @@ class ChatViewModel @Inject constructor(
 					}
 					is SendMessageEvent.Failed -> {
 						log("send failed: ${event.error}")
-						_uiState.update { state ->
-							val failedState = state.copy(pendingTurn = state.pendingTurn?.copy(isFailed = true))
-							when (val chatError = event.error) {
-								ChatError.OutOfCredits -> failedState.copy(isPaywallVisible = true)
-								ChatError.Unauthorized -> failedState.copy(isSignInVisible = true)
-								ChatError.ServiceUnavailable ->
-									failedState.copy(errorMessage = "Couldn't reach the chat service. Please try again.")
-								is ChatError.AttachmentUnreadable ->
-									failedState.copy(errorMessage = "Couldn't read ${chatError.name}.")
-								is ChatError.Rejected ->
-									failedState.copy(errorMessage = chatError.detail ?: "That request was rejected.")
-							}
-						}
+						_uiState.update { it.applySendFailure(event.error) }
 					}
 				}
 			}
 		}
+	}
+
+	fun retryFailedMessage() {
+		val currentState = _uiState.value
+		val failedTurn = currentState.pendingTurn?.takeIf { it.isFailed } ?: return
+		val currentModelId = currentState.chat?.modelId
+			?: currentState.newChatModelId
+			?: currentState.defaultModels.firstOrNull()?.id
+			?: currentState.models.firstOrNull()?.id
+			?: failedTurn.request.modelId
+		sendMessage(failedTurn.request.copy(modelId = currentModelId))
 	}
 
 	fun selectModel(modelId: String) {
@@ -204,7 +198,7 @@ class ChatViewModel @Inject constructor(
 		if (remoteId in state.fileUris || remoteId in state.loadingFiles || remoteId in state.failedFiles) return
 		_uiState.update { it.copy(loadingFiles = it.loadingFiles + remoteId) }
 		viewModelScope.launch {
-			when (val outcome = chatRepository.resolveAttachment(attachment)) {
+			when (val outcome = fileStore.resolveAttachment(attachment)) {
 				is Outcome.Ok -> _uiState.update {
 					it.copy(
 						fileUris = it.fileUris + (remoteId to outcome.value.toString()),
@@ -225,12 +219,59 @@ class ChatViewModel @Inject constructor(
 		}
 	}
 
+	fun onFileClick(attachment: ChatAttachment) {
+		val remoteId = attachment.remoteId
+		val localUri = if (remoteId != null) _uiState.value.fileUris[remoteId] else attachment.uri.ifEmpty { null }
+		if (localUri == null) {
+			resolveFile(attachment, retry = true)
+			return
+		}
+		previewJob?.cancel()
+		_uiState.update {
+			it.copy(filePreview = FilePreviewState(attachment = attachment, content = FilePreviewContent.Loading))
+		}
+		previewJob = viewModelScope.launch {
+			val shareUri = fileStore.shareableUri(attachment)?.toString()
+			val content = when {
+				attachment.mimeType.startsWith("image/") -> FilePreviewContent.Image(localUri)
+				fileStore.isReadableTextMime(attachment.mimeType) -> when (val result = fileStore.readAttachmentText(attachment)) {
+					is Outcome.Ok -> FilePreviewContent.Text(result.value.text, result.value.isTruncated)
+					is Outcome.Err -> FilePreviewContent.Error("Couldn't read ${attachment.name}.")
+				}
+				else -> FilePreviewContent.Unsupported
+			}
+			_uiState.update { current ->
+				if (current.filePreview?.attachment != attachment) return@update current
+				current.copy(filePreview = FilePreviewState(attachment = attachment, content = content, shareUri = shareUri))
+			}
+		}
+	}
+
+	fun dismissFilePreview() {
+		previewJob?.cancel()
+		_uiState.update { it.copy(filePreview = null) }
+	}
+
 	fun dismissError() {
 		_uiState.update { it.copy(errorMessage = null) }
 	}
 
 	fun dismissNavigationPrompt() {
 		_uiState.update { it.copy(isPaywallVisible = false, isSignInVisible = false) }
+	}
+}
+
+private fun ChatUiState.applySendFailure(error: ChatError): ChatUiState {
+	val failedState = copy(pendingTurn = pendingTurn?.copy(isFailed = true))
+	return when (error) {
+		ChatError.OutOfCredits -> failedState.copy(isPaywallVisible = true)
+		ChatError.Unauthorized -> failedState.copy(isSignInVisible = true)
+		ChatError.ServiceUnavailable ->
+			failedState.copy(errorMessage = "Couldn't reach the chat service. Please try again.")
+		is ChatError.AttachmentUnreadable ->
+			failedState.copy(errorMessage = "Couldn't read ${error.name}.")
+		is ChatError.Rejected ->
+			failedState.copy(errorMessage = error.detail ?: "That request was rejected.")
 	}
 }
 

@@ -41,15 +41,10 @@ export const handleUploadFileRequest = Effect.fn("handleUploadFileRequest")(func
 
 	const stored = yield* fileStorage.storeFile({
 		uid: user.uid,
-		chatId: null,
 		name: (entry.name || "file").slice(0, 255),
 		mimeType: entry.type || "application/octet-stream",
 		bytes,
 	});
-
-	yield* fileStorage
-		.insertFile(stored)
-		.pipe(Effect.onError(() => fileStorage.deleteFiles([stored])));
 
 	return Response.json(
 		{

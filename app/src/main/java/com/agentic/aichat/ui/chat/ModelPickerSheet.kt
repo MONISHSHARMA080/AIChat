@@ -81,8 +81,8 @@ fun ModelPickerSheet(
 	onLevelSelected: (String) -> Unit,
 	onDismiss: () -> Unit,
 	models: List<ModelDto>,
-	defaultModels: List<ModelDto> = emptyList(),
 	modifier: Modifier = Modifier,
+	defaultModels: List<ModelDto> = emptyList(),
 ) {
 	val scheme = MaterialTheme.colorScheme
 	var screen by remember { mutableStateOf(PickerScreen.Models) }

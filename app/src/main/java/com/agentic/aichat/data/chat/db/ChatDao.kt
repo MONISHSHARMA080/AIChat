@@ -33,4 +33,7 @@ interface ChatDao {
 			"WHERE id = :chatId"
 	)
 	suspend fun updateLastMessage(chatId: String, modelId: String, text: String?, at: Long)
+
+	@Query("DELETE FROM chats")
+	suspend fun deleteAll()
 }

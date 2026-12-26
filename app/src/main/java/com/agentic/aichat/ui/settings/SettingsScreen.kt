@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -42,8 +43,15 @@ fun SettingsScreen(
 	viewModel: SettingsViewModel = hiltViewModel(),
 ) {
 	val state by viewModel.uiState.collectAsStateWithLifecycle()
+	val currentOnSignOut by rememberUpdatedState(onSignOut)
 	LaunchedEffect(Unit) {
 		viewModel.refreshBalance()
+	}
+	LaunchedEffect(state.isSignedOut) {
+		if (state.isSignedOut) {
+			viewModel.consumeSignedOut()
+			currentOnSignOut()
+		}
 	}
 	Scaffold(
 		modifier = modifier.fillMaxSize(),
@@ -95,8 +103,12 @@ fun SettingsScreen(
 				}
 			}
 			Spacer(modifier = Modifier.height(4.dp))
-			OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) {
-				Text(text = "Sign out")
+			OutlinedButton(
+				onClick = viewModel::signOut,
+				enabled = !state.isSigningOut,
+				modifier = Modifier.fillMaxWidth(),
+			) {
+				Text(text = if (state.isSigningOut) "Signing out..." else "Sign out")
 			}
 		}
 	}

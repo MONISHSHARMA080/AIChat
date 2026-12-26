@@ -56,4 +56,10 @@ class SignInViewModel @Inject constructor(
 			_uiState.value = SignInUiState.Idle
 		}
 	}
+
+	fun consumeSuccess() {
+		if (_uiState.value == SignInUiState.Success) {
+			_uiState.value = SignInUiState.Idle
+		}
+	}
 }

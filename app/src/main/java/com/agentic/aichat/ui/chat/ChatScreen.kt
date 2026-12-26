@@ -97,7 +97,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import com.agentic.aichat.data.ai.ModelDto
 import com.agentic.aichat.data.chat.db.entity.ChatAttachment
 import com.agentic.aichat.data.chat.db.entity.MessageEntity
@@ -150,7 +149,8 @@ fun ChatScreen(
 		onRetryModels = viewModel::refreshModels,
 		onSelectModel = viewModel::selectModel,
 		onClearError = viewModel::dismissError,
-		onRetryFile = { viewModel.resolveFile(it, retry = true) },
+		onFileClick = viewModel::onFileClick,
+		onDismissFilePreview = viewModel::dismissFilePreview,
 		modifier = modifier,
 		onOpenChatList = onOpenChatList,
 	)
@@ -158,15 +158,16 @@ fun ChatScreen(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ChatScreenContent(
+internal fun ChatScreenContent(
 	state: ChatUiState,
 	onSendMessage: (SendRequest) -> Unit,
 	onRetryMessage: () -> Unit,
 	onRetryModels: () -> Unit,
 	onSelectModel: (String) -> Unit,
 	onClearError: () -> Unit,
-	onRetryFile: (ChatAttachment) -> Unit,
+	onFileClick: (ChatAttachment) -> Unit,
 	modifier: Modifier = Modifier,
+	onDismissFilePreview: () -> Unit = {},
 	onOpenChatList: () -> Unit = {},
 ) {
 	val scheme = MaterialTheme.colorScheme
@@ -271,10 +272,11 @@ private fun ChatScreenContent(
 									for (attachment in turn.replyFiles) {
 										GeneratedFile(
 											attachment = attachment,
+											shape = assistantBubbleShape,
 											fileUris = state.fileUris,
 											loadingFiles = state.loadingFiles,
 											failedFiles = state.failedFiles,
-											onRetryFile = onRetryFile,
+											onFileClick = onFileClick,
 										)
 									}
 								}
@@ -316,7 +318,7 @@ private fun ChatScreenContent(
 							fileUris = state.fileUris,
 							loadingFiles = state.loadingFiles,
 							failedFiles = state.failedFiles,
-							onRetryFile = onRetryFile,
+							onFileClick = onFileClick,
 							isHiddenForFlight = message.id in flightIds,
 							isNewAssistant = message.role == MessageRole.ASSISTANT && message.id !in seenAssistantIds,
 							onAssistantSeen = { seenAssistantIds += message.id },
@@ -463,6 +465,12 @@ private fun ChatScreenContent(
 					defaultModels = state.defaultModels,
 				)
 			}
+			state.filePreview?.let { preview ->
+				FileViewerSheet(
+					preview = preview,
+					onDismiss = onDismissFilePreview,
+				)
+			}
 		}
 	}
 }
@@ -517,7 +525,7 @@ private fun MessageRow(
 	fileUris: Map<String, String> = emptyMap(),
 	loadingFiles: Set<String> = emptySet(),
 	failedFiles: Set<String> = emptySet(),
-	onRetryFile: (ChatAttachment) -> Unit = {},
+	onFileClick: (ChatAttachment) -> Unit = {},
 	withImage: Boolean = false,
 	isHiddenForFlight: Boolean = false,
 	isNewAssistant: Boolean = false,
@@ -556,7 +564,7 @@ private fun MessageRow(
 					fileUris = fileUris,
 					loadingFiles = loadingFiles,
 					failedFiles = failedFiles,
-					onRetryFile = onRetryFile,
+					onFileClick = onFileClick,
 				)
 			}
 		}
@@ -632,7 +640,7 @@ private fun AssistantMessage(
 	fileUris: Map<String, String>,
 	loadingFiles: Set<String>,
 	failedFiles: Set<String>,
-	onRetryFile: (ChatAttachment) -> Unit,
+	onFileClick: (ChatAttachment) -> Unit,
 ) {
 	if (message.content.isBlank() && message.attachments.isEmpty()) return
 	Column(horizontalAlignment = Alignment.Start) {
@@ -640,81 +648,12 @@ private fun AssistantMessage(
 		for (attachment in message.attachments) {
 			GeneratedFile(
 				attachment = attachment,
+				shape = assistantBubbleShape,
 				fileUris = fileUris,
 				loadingFiles = loadingFiles,
 				failedFiles = failedFiles,
-				onRetryFile = onRetryFile,
+				onFileClick = onFileClick,
 			)
-		}
-	}
-}
-
-@Composable
-private fun GeneratedFile(
-	attachment: ChatAttachment,
-	fileUris: Map<String, String>,
-	loadingFiles: Set<String>,
-	failedFiles: Set<String>,
-	onRetryFile: (ChatAttachment) -> Unit,
-) {
-	val remoteId = attachment.remoteId
-	val localUri = if (remoteId != null) fileUris[remoteId] else attachment.uri.ifEmpty { null }
-	val isLoading = remoteId != null && remoteId in loadingFiles
-	val isFailed = remoteId != null && remoteId in failedFiles
-	Row(
-		verticalAlignment = Alignment.CenterVertically,
-		modifier = Modifier.fillMaxWidth(0.85f).padding(vertical = 2.dp),
-	) {
-		Surface(
-			shape = assistantBubbleShape,
-			color = MaterialTheme.colorScheme.secondaryContainer,
-			contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-		) {
-			Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-				if (localUri != null) {
-					if (attachment.mimeType.startsWith("image/")) {
-						AsyncImage(
-							model = localUri,
-							contentDescription = attachment.name,
-							contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-							modifier = Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(16.dp)),
-						)
-						Spacer(modifier = Modifier.height(6.dp))
-					}
-					Text(text = attachment.name, style = MaterialTheme.typography.labelMedium)
-				} else {
-					when {
-						isLoading -> {
-							Row(verticalAlignment = Alignment.CenterVertically) {
-								CircularProgressIndicator(modifier = Modifier.size(20.dp))
-								Spacer(modifier = Modifier.size(8.dp))
-								Text(text = attachment.name, style = MaterialTheme.typography.labelMedium)
-							}
-						}
-						isFailed -> {
-							Row(verticalAlignment = Alignment.CenterVertically) {
-								Text(
-									text = "Couldn't load file",
-									style = MaterialTheme.typography.labelMedium,
-									modifier = Modifier.weight(1f),
-								)
-								TextButton(onClick = { onRetryFile(attachment) }) {
-									Text(text = "Retry")
-								}
-							}
-						}
-						else -> Row(verticalAlignment = Alignment.CenterVertically) {
-							Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(24.dp))
-							Spacer(modifier = Modifier.size(8.dp))
-							Text(text = attachment.name, style = MaterialTheme.typography.labelMedium)
-							Spacer(modifier = Modifier.size(8.dp))
-							TextButton(onClick = { onRetryFile(attachment) }) {
-								Text(text = "Load")
-							}
-						}
-					}
-				}
-			}
 		}
 	}
 }

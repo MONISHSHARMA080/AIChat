@@ -11,6 +11,23 @@ export const FILE_COLUMNS = "id, chatId, userId, name, mimeType, size, r2Key, cr
 
 const FILE_URL_PREFIX = "/files/";
 const INSERT_FILE_SQL = `INSERT INTO files (${FILE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+const DELETE_FILE_SQL = "DELETE FROM files WHERE id = ? AND userId = ?";
+
+const READABLE_TEXT_MEDIA_TYPES = new Set([
+	"application/json",
+	"application/xml",
+	"application/xhtml+xml",
+	"application/javascript",
+	"application/typescript",
+	"application/x-python",
+	"application/yaml",
+	"application/x-yaml",
+	"application/toml",
+	"application/sql",
+	"application/x-sh",
+	"application/csv",
+	"image/svg+xml",
+]);
 
 export interface FileRow {
 	id: string;
@@ -25,7 +42,6 @@ export interface FileRow {
 
 export interface StoreFileInput {
 	uid: string;
-	chatId: string | null;
 	name: string;
 	mimeType: string;
 	bytes: Uint8Array;
@@ -34,13 +50,7 @@ export interface StoreFileInput {
 
 export function isReadableTextMediaType(mediaType: string): boolean {
 	const normalized = mediaType.split(";")[0].trim().toLowerCase();
-	return (
-		normalized.startsWith("text/") ||
-		normalized === "application/json" ||
-		normalized === "application/xml" ||
-		normalized === "application/javascript" ||
-		normalized === "image/svg+xml"
-	);
+	return normalized.startsWith("text/") || READABLE_TEXT_MEDIA_TYPES.has(normalized);
 }
 
 export function fileUrlForId(fileId: string): string {
@@ -58,22 +68,7 @@ export function extractFileIdFromUrl(url: string): string | null {
 	return fileId;
 }
 
-export function prepareInsertFileStatement(db: D1Database, file: FileRow): D1PreparedStatement {
-	return db
-		.prepare(INSERT_FILE_SQL)
-		.bind(
-			file.id,
-			file.chatId,
-			file.userId,
-			file.name,
-			file.mimeType,
-			file.size,
-			file.r2Key,
-			file.createdAt,
-		);
-}
-
-function makeStoreFile(bucket: R2Bucket) {
+function makeStoreFile(bucket: R2Bucket, d1: D1["Service"]) {
 	return Effect.fn("FileStorage.storeFile")(function* (input: StoreFileInput) {
 		const trimmedMime = input.mimeType.trim();
 		const safeMimeType = trimmedMime.includes("/")
@@ -96,16 +91,46 @@ function makeStoreFile(bucket: R2Bucket) {
 			Effect.mapError(() => new InternalError({ message: "failed to store file" })),
 		);
 
-		return {
+		const file: FileRow = {
 			id: fileId,
-			chatId: input.chatId,
+			chatId: null,
 			userId: input.uid,
 			name: fileName,
 			mimeType: safeMimeType,
 			size: input.bytes.byteLength,
 			r2Key,
 			createdAt: DateTime.toEpochMillis(yield* DateTime.now),
-		} satisfies FileRow;
+		};
+
+		yield* d1
+			.run("insertFile", (db) =>
+				db
+					.prepare(INSERT_FILE_SQL)
+					.bind(
+						file.id,
+						file.chatId,
+						file.userId,
+						file.name,
+						file.mimeType,
+						file.size,
+						file.r2Key,
+						file.createdAt,
+					)
+					.run(),
+			)
+			.pipe(
+				Effect.onError(() =>
+					Effect.tryPromise(() => bucket.delete(r2Key)).pipe(
+						Effect.catch((error) =>
+							Effect.logError("r2_cleanup_failed").pipe(
+								Effect.annotateLogs({ r2Key, error: errorMessage(error) }),
+							),
+						),
+					),
+				),
+			);
+
+		return file;
 	});
 }
 
@@ -183,10 +208,36 @@ function makeHydrateModelMessages(
 	});
 }
 
+function makeDeleteFiles(bucket: R2Bucket, d1: D1["Service"]) {
+	return Effect.fn("FileStorage.deleteFiles")(function* (files: readonly FileRow[]) {
+		if (files.length === 0) {
+			return;
+		}
+		const deleteR2 = Effect.tryPromise(() => bucket.delete(files.map((file) => file.r2Key))).pipe(
+			Effect.catch((error) =>
+				Effect.logError("r2_cleanup_failed").pipe(
+					Effect.annotateLogs({ count: files.length, error: errorMessage(error) }),
+				),
+			),
+		);
+		const deleteD1 = d1
+			.run("deleteFiles", (db) =>
+				db.batch(files.map((file) => db.prepare(DELETE_FILE_SQL).bind(file.id, file.userId))),
+			)
+			.pipe(
+				Effect.catch((error) =>
+					Effect.logError("d1_file_cleanup_failed").pipe(
+						Effect.annotateLogs({ count: files.length, error: error.message }),
+					),
+				),
+			);
+		yield* Effect.all([deleteR2, deleteD1], { concurrency: "unbounded", discard: true });
+	});
+}
+
 export class FileStorage extends Context.Service<
 	FileStorage,
 	{
-		readonly insertFile: (file: FileRow) => Effect.Effect<void, InternalError>;
 		readonly getFileById: (
 			userId: string,
 			fileId: string,
@@ -213,10 +264,6 @@ export class FileStorage extends Context.Service<
 			const env = yield* CloudflareEnv;
 			const d1 = yield* D1;
 
-			const insertFile = Effect.fn("FileStorage.insertFile")(function* (file: FileRow) {
-				yield* d1.run("insertFile", (db) => prepareInsertFileStatement(db, file).run());
-			});
-
 			const getFileById = Effect.fn("FileStorage.getFileById")(function* (
 				userId: string,
 				fileId: string,
@@ -228,23 +275,6 @@ export class FileStorage extends Context.Service<
 						.first<FileRow>(),
 				);
 				return Option.fromNullishOr(row);
-			});
-
-			const deleteFiles = Effect.fn("FileStorage.deleteFiles")(function* (
-				files: readonly FileRow[],
-			) {
-				if (files.length === 0) {
-					return;
-				}
-				yield* Effect.tryPromise(() =>
-					env.FILES_BUCKET.delete(files.map((file) => file.r2Key)),
-				).pipe(
-					Effect.catch((error) =>
-						Effect.logError("r2_cleanup_failed").pipe(
-							Effect.annotateLogs({ count: files.length, error: errorMessage(error) }),
-						),
-					),
-				);
 			});
 
 			const getFileObject = Effect.fn("FileStorage.getFileObject")(function* (
@@ -279,10 +309,9 @@ export class FileStorage extends Context.Service<
 			});
 
 			return FileStorage.of({
-				insertFile,
 				getFileById,
-				storeFile: makeStoreFile(env.FILES_BUCKET),
-				deleteFiles,
+				storeFile: makeStoreFile(env.FILES_BUCKET, d1),
+				deleteFiles: makeDeleteFiles(env.FILES_BUCKET, d1),
 				getFileObject,
 				readTextObject,
 				hydrateModelMessages: makeHydrateModelMessages(getFileObject),
