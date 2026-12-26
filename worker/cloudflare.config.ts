@@ -28,7 +28,7 @@ export default defineConfig({
 				exportName: "ChatAgent",
 			}),
 			FIREBASE_PROJECT_ID: bindings.text("aichat-8d4f3"),
-			REVENUECAT_PROJECT_ID: bindings.text("proj_replace_me"),
+			REVENUECAT_PROJECT_ID: bindings.secret(),
 			REVENUECAT_COIN_CODE: bindings.text("COIN"),
 			USD_PER_COIN: bindings.text("0.001"),
 			MODEL_CACHE_TTL_HOURS: bindings.text("6"),

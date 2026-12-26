@@ -1,5 +1,6 @@
 package com.agentic.aichat.data.ai
 
+import com.agentic.aichat.BuildConfig
 import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.chat.ChatError
 import com.agentic.aichat.data.chat.db.entity.ChatAttachment
@@ -22,10 +23,12 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
+import io.ktor.http.URLBuilder
 import io.ktor.http.URLProtocol
 import io.ktor.http.appendPathSegments
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import io.ktor.http.takeFrom
 import io.ktor.serialization.ContentConvertException
 import io.ktor.utils.io.ByteReadChannel
 import java.io.IOException
@@ -138,11 +141,12 @@ class BackendApi @Inject constructor(
 	}
 
 	suspend fun openChatSession(chatId: String?): Outcome<DefaultClientWebSocketSession, ChatError> = try {
+		val wsUrl = URLBuilder(BuildConfig.BACKEND_BASE_URL).apply {
+			protocol = if (protocol == URLProtocol.HTTPS) URLProtocol.WSS else URLProtocol.WS
+			appendPathSegments("agents", "chat-agent")
+		}.build()
 		val session = client.webSocketSession {
-			url {
-				protocol = if (protocol == URLProtocol.HTTPS) URLProtocol.WSS else URLProtocol.WS
-				appendPathSegments("agents", "chat-agent")
-			}
+			url.takeFrom(wsUrl)
 			if (chatId != null) {
 				header("X-Chat-Id", chatId)
 			}

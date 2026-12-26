@@ -18,13 +18,13 @@
 		"jose": "^6.2.18"
 	},
 	"devDependencies": {
-		"@cloudflare/vite-plugin": "^2.0.0-rc.0",
+		"@cloudflare/vite-plugin": "^2.2.3",
 		"@effect/tsgo": "^0.74.2",
 		"@types/node": "^26.6.11",
-		"cf": "^1.0.0-rc.3",
+		"cf": "^1.4.0",
 		"typescript": "^7.0.2",
 		"vite": "npm:@voidzero-dev/vite-plus-core@1.4.0",
-		"vite-plus": "1.4.0"
+		"vite-plus": "^1.4.0"
 	},
 	"overrides": {
 		"vite": "npm:@voidzero-dev/vite-plus-core@1.4.0"
