@@ -88,7 +88,7 @@ function readErrorText(response: HttpClientResponse.HttpClientResponse): Effect.
 	return response.text.pipe(
 		Effect.timeout(REQUEST_TIMEOUT),
 		Effect.map((text) => text.slice(0, 500)),
-		Effect.catch(() => Effect.succeed("")),
+		Effect.orElseSucceed(() => ""),
 	);
 }
 
@@ -142,7 +142,9 @@ function makeGetUserUsage(env: Env, baseClient: HttpClient.HttpClient) {
 						Effect.annotateLogs({ path, error: errorMessage(error) }),
 					),
 				),
-				Effect.mapError(() => new UnavailableError({ message: "balance is temporarily unavailable" })),
+				Effect.mapError(
+					() => new UnavailableError({ message: "balance is temporarily unavailable" }),
+				),
 			);
 
 		return yield* HttpClientResponse.matchStatus(response, {
@@ -260,7 +262,9 @@ function makeDeductCoins(
 		return yield* HttpClientResponse.matchStatus(response, {
 			422: () =>
 				drainRemainingCoins(config, uid, coinsToCharge, idempotencyKey).pipe(
-					Effect.andThen(Effect.fail(new ResourceExhaustedError({ message: "insufficient credits" }))),
+					Effect.andThen(
+						Effect.fail(new ResourceExhaustedError({ message: "insufficient credits" })),
+					),
 				),
 			"2xx": (okResponse) =>
 				decodeCoinBalancesResponse(okResponse).pipe(
@@ -292,7 +296,9 @@ function makeDeductCoins(
 							}),
 						),
 					),
-					Effect.andThen(Effect.fail(new UnavailableError({ message: "billing deduction failed" }))),
+					Effect.andThen(
+						Effect.fail(new UnavailableError({ message: "billing deduction failed" })),
+					),
 				),
 		});
 	});

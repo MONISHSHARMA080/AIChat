@@ -124,7 +124,7 @@ const prepareChatTurn = Effect.fn("ChatAgent.prepareTurn")(function* (
 		Effect.mapError((error) => new InvalidArgumentError({ message: error.message })),
 	);
 	const modelCatalog = yield* ModelCatalogService;
-	const catalog = yield* modelCatalog.fetchModelCatalog();
+	const catalog = yield* modelCatalog.fetchModelCatalog;
 	const selectedModel = catalog.models.find((entry) => entry.id === parsedBody.model);
 	if (!selectedModel) {
 		return yield* new InvalidArgumentError({ message: "unsupported model" });
@@ -352,7 +352,15 @@ export class ChatAgent extends AIChatAgent<Env> {
 				? errorOption.value
 				: new UnavailableError({ message: "billing deduction failed" });
 			turn.billingError = billingError;
-			const agent = this;
+			const enqueueBillingRetry = () =>
+				this.queue(
+					"deductTurnCoins",
+					{ gatewayCostUsd: stepCostUsd, idempotencyKey },
+					{
+						id: idempotencyKey,
+						retry: { maxAttempts: 5, baseDelayMs: 500, maxDelayMs: 3000 },
+					},
+				);
 			await this.runtime.runPromiseExit(
 				Effect.gen(function* () {
 					yield* Effect.logError("chat_step_billing_failed").pipe(
@@ -364,16 +372,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 						}),
 					);
 					if (billingError._tag === "UnavailableError") {
-						yield* Effect.tryPromise(() =>
-							agent.queue(
-								"deductTurnCoins",
-								{ gatewayCostUsd: stepCostUsd, idempotencyKey },
-								{
-									id: idempotencyKey,
-									retry: { maxAttempts: 5, baseDelayMs: 500, maxDelayMs: 3000 },
-								},
-							),
-						).pipe(
+						yield* Effect.tryPromise(enqueueBillingRetry).pipe(
 							Effect.catch((queueError) =>
 								Effect.logError("chat_step_billing_queue_failed").pipe(
 									Effect.annotateLogs({

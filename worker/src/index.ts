@@ -49,7 +49,7 @@ const routeRequest = Effect.fn("routeRequest")(function* (request: Request) {
 		case "/models": {
 			yield* assertMethod(request, "GET");
 			const modelCatalog = yield* ModelCatalogService;
-			return Response.json(yield* modelCatalog.fetchModelCatalog());
+			return Response.json(yield* modelCatalog.fetchModelCatalog);
 		}
 		case "/agents/chat-agent":
 			return yield* handleChatAgentRequest(request, user);
