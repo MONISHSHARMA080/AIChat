@@ -1,14 +1,17 @@
-import { DateTime, Effect, Option, Predicate, Schema } from "effect";
+import { Context, DateTime, Duration, Effect, Layer, Option, Predicate, Schema } from "effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import {
 	CloudflareEnv,
 	parsePositiveNumberEnv,
 	REQUEST_TIMEOUT_MS,
 	waitUntilEffect,
+	WorkerExecutionContext,
 } from "../platform/env.ts";
 import { errorMessage, InternalError, UnavailableError } from "../platform/errors.ts";
 
 const VERCEL_AI_GATEWAY_MODELS_URL = "https://ai-gateway.vercel.sh/v1/models";
 const MODEL_CATALOG_CACHE_URL = "https://cache.aichat.internal/ai-models/catalog-v3";
+const REQUEST_TIMEOUT = Duration.millis(REQUEST_TIMEOUT_MS);
 
 const DEFAULT_MODEL_IDS = [
 	"openai/gpt-6-sol",
@@ -78,7 +81,7 @@ const priceSchema = Schema.Union([Schema.Finite, Schema.FiniteFromString]).check
 	Schema.isGreaterThanOrEqualTo(0),
 );
 
-const decodeGatewayModels = Schema.decodeUnknownEffect(gatewayModelsSchema);
+const decodeGatewayModelsResponse = HttpClientResponse.schemaBodyJson(gatewayModelsSchema);
 const decodeCachedCatalogOption = Schema.decodeUnknownOption(cachedCatalogSchema);
 const decodePriceOption = Schema.decodeUnknownOption(priceSchema);
 
@@ -168,81 +171,75 @@ const readCachedCatalog = Effect.fnUntraced(
 	),
 );
 
-const fetchGatewayModels = Effect.fnUntraced(function* () {
-	const response = yield* Effect.tryPromise({
-		try: () =>
-			fetch(VERCEL_AI_GATEWAY_MODELS_URL, {
-				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-			}),
-		catch: errorMessage,
-	}).pipe(
-		Effect.tapError((error) =>
-			Effect.logError("model_catalog_fetch_failed").pipe(Effect.annotateLogs({ error })),
-		),
-		Effect.mapError(() => new UnavailableError({ message: "could not load models" })),
-	);
-	if (!response.ok) {
-		yield* Effect.promise(() =>
-			response.body ? response.body.cancel().catch(() => undefined) : Promise.resolve(),
-		);
-		yield* Effect.logError("model_catalog_fetch_failed").pipe(
-			Effect.annotateLogs({ status: response.status }),
-		);
-		return yield* new UnavailableError({ message: "could not load models" });
+export class ModelCatalogService extends Context.Service<
+	ModelCatalogService,
+	{
+		readonly fetchModelCatalog: () => Effect.Effect<
+			ModelCatalog,
+			InternalError | UnavailableError
+		>;
 	}
-	const json = yield* Effect.tryPromise({
-		try: (): Promise<unknown> => response.json(),
-		catch: errorMessage,
-	}).pipe(
-		Effect.tapError((error) =>
-			Effect.logError("model_catalog_parse_failed").pipe(Effect.annotateLogs({ error })),
-		),
-		Effect.mapError(() => new UnavailableError({ message: "could not load models" })),
+>()("aichat/models/ModelCatalogService") {
+	static readonly layer = Layer.effect(
+		ModelCatalogService,
+		Effect.gen(function* () {
+			const env = yield* CloudflareEnv;
+			const ctx = yield* WorkerExecutionContext;
+			const client = (yield* HttpClient.HttpClient).pipe(
+				HttpClient.filterStatusOk,
+				HttpClient.timeout(REQUEST_TIMEOUT),
+			);
+
+			const fetchModelCatalog = Effect.fn("ModelCatalogService.fetchModelCatalog")(function* () {
+				const config = yield* getModelCatalogConfig().pipe(
+					Effect.provideService(CloudflareEnv, env),
+				);
+				const cacheTtlSeconds = Math.max(1, Math.floor(config.cacheTtlHours * 3600));
+				const cacheTtlMs = cacheTtlSeconds * 1000;
+				const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+				const cacheKeyRequest = new Request(MODEL_CATALOG_CACHE_URL, { method: "GET" });
+
+				const cached = yield* readCachedCatalog(cacheKeyRequest, nowMs, cacheTtlMs);
+				if (cached) {
+					return cached;
+				}
+
+				const parsedCatalog = yield* client.get(VERCEL_AI_GATEWAY_MODELS_URL).pipe(
+					Effect.flatMap(decodeGatewayModelsResponse),
+					Effect.timeout(REQUEST_TIMEOUT),
+					Effect.tapError((error) =>
+						Effect.logError("model_catalog_fetch_failed").pipe(
+							Effect.annotateLogs({ error: errorMessage(error) }),
+						),
+					),
+					Effect.mapError(() => new UnavailableError({ message: "could not load models" })),
+				);
+				const catalog = buildModelCatalog(parsedCatalog.data, config.logoBaseUrl);
+
+				yield* waitUntilEffect(
+					Effect.tryPromise(() =>
+						caches.default.put(
+							cacheKeyRequest,
+							new Response(JSON.stringify({ fetchedAt: nowMs, catalog }), {
+								headers: {
+									"Content-Type": "application/json",
+									"Cache-Control": `public, max-age=${cacheTtlSeconds}`,
+								},
+							}),
+						),
+					).pipe(
+						Effect.catch((error) =>
+							Effect.logWarning("model_catalog_cache_write_failed").pipe(
+								Effect.annotateLogs({ error: errorMessage(error) }),
+							),
+						),
+					),
+				).pipe(Effect.provideService(WorkerExecutionContext, ctx));
+
+				return catalog;
+			});
+
+			return ModelCatalogService.of({ fetchModelCatalog });
+		}),
 	);
-	return yield* decodeGatewayModels(json).pipe(
-		Effect.tapError((error) =>
-			Effect.logError("model_catalog_parse_failed").pipe(
-				Effect.annotateLogs({ error: error.message }),
-			),
-		),
-		Effect.mapError(() => new UnavailableError({ message: "could not load models" })),
-	);
-});
-
-export const fetchModelCatalog = Effect.fn("fetchModelCatalog")(function* () {
-	const config = yield* getModelCatalogConfig();
-	const cacheTtlSeconds = Math.max(1, Math.floor(config.cacheTtlHours * 3600));
-	const cacheTtlMs = cacheTtlSeconds * 1000;
-	const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-	const cacheKeyRequest = new Request(MODEL_CATALOG_CACHE_URL, { method: "GET" });
-
-	const cached = yield* readCachedCatalog(cacheKeyRequest, nowMs, cacheTtlMs);
-	if (cached) {
-		return cached;
-	}
-
-	const parsedCatalog = yield* fetchGatewayModels();
-	const catalog = buildModelCatalog(parsedCatalog.data, config.logoBaseUrl);
-
-	yield* waitUntilEffect(
-		Effect.tryPromise(() =>
-			caches.default.put(
-				cacheKeyRequest,
-				new Response(JSON.stringify({ fetchedAt: nowMs, catalog }), {
-					headers: {
-						"Content-Type": "application/json",
-						"Cache-Control": `public, max-age=${cacheTtlSeconds}`,
-					},
-				}),
-			),
-		).pipe(
-			Effect.catch((error) =>
-				Effect.logWarning("model_catalog_cache_write_failed").pipe(
-					Effect.annotateLogs({ error: errorMessage(error) }),
-				),
-			),
-		),
-	);
-
-	return catalog;
-});
+}

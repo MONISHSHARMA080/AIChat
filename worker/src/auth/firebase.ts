@@ -1,7 +1,12 @@
-import { DateTime, Effect, Schema } from "effect";
+import { Context, DateTime, Effect, Layer, Schema } from "effect";
 import { createRemoteJWKSet, errors, jwtVerify } from "jose";
-import { REQUEST_TIMEOUT_MS, requireEnv } from "../platform/env.ts";
-import { errorMessage, UnauthenticatedError, UnavailableError } from "../platform/errors.ts";
+import { CloudflareEnv, REQUEST_TIMEOUT_MS, requireEnv } from "../platform/env.ts";
+import {
+	errorMessage,
+	type InternalError,
+	UnauthenticatedError,
+	UnavailableError,
+} from "../platform/errors.ts";
 
 const FIREBASE_JWKS_URL =
 	"https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
@@ -89,38 +94,59 @@ const verifyFirebaseToken = Effect.fnUntraced(function* (token: string, firebase
 	);
 });
 
-export const authenticateRequest = Effect.fn("authenticateRequest")(function* (request: Request) {
-	const firebaseProjectId = yield* requireEnv("FIREBASE_PROJECT_ID");
-	const authorizationHeader = request.headers.get("Authorization")?.trim() ?? "";
-	const token =
-		authorizationHeader.slice(0, 7).toLowerCase() === "bearer "
-			? authorizationHeader.slice(7).trim()
-			: "";
-	if (!token) {
-		return yield* new UnauthenticatedError({ message: "sign in required" });
+export class FirebaseAuth extends Context.Service<
+	FirebaseAuth,
+	{
+		readonly authenticateRequest: (
+			request: Request,
+		) => Effect.Effect<AuthUser, InternalError | UnauthenticatedError | UnavailableError>;
 	}
+>()("aichat/auth/FirebaseAuth") {
+	static readonly layer = Layer.effect(
+		FirebaseAuth,
+		Effect.gen(function* () {
+			const env = yield* CloudflareEnv;
 
-	const payload = yield* verifyFirebaseToken(token, firebaseProjectId);
-	const nowSeconds = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / 1000);
-	if (payload.iat > nowSeconds + AUTH_CLOCK_SKEW_SECONDS) {
-		return yield* new UnauthenticatedError({ message: "invalid auth token issue time" });
-	}
-	if (payload.auth_time > nowSeconds + AUTH_CLOCK_SKEW_SECONDS) {
-		return yield* new UnauthenticatedError({
-			message: "invalid auth token authentication time",
-		});
-	}
+			const authenticateRequest = Effect.fn("FirebaseAuth.authenticateRequest")(function* (
+				request: Request,
+			) {
+				const firebaseProjectId = yield* requireEnv("FIREBASE_PROJECT_ID").pipe(
+					Effect.provideService(CloudflareEnv, env),
+				);
+				const authorizationHeader = request.headers.get("Authorization")?.trim() ?? "";
+				const token =
+					authorizationHeader.slice(0, 7).toLowerCase() === "bearer "
+						? authorizationHeader.slice(7).trim()
+						: "";
+				if (!token) {
+					return yield* new UnauthenticatedError({ message: "sign in required" });
+				}
 
-	const provider = payload.firebase?.sign_in_provider ?? "unknown";
-	const authUser: AuthUser = {
-		uid: payload.sub,
-		email: payload.email ?? null,
-		displayName: payload.name ?? null,
-		photoUrl: payload.picture ?? null,
-		phoneNumber: payload.phone_number ?? null,
-		provider,
-		emailVerified: payload.email_verified === true,
-		isAnonymous: provider === "anonymous",
-	};
-	return authUser;
-});
+				const payload = yield* verifyFirebaseToken(token, firebaseProjectId);
+				const nowSeconds = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / 1000);
+				if (payload.iat > nowSeconds + AUTH_CLOCK_SKEW_SECONDS) {
+					return yield* new UnauthenticatedError({ message: "invalid auth token issue time" });
+				}
+				if (payload.auth_time > nowSeconds + AUTH_CLOCK_SKEW_SECONDS) {
+					return yield* new UnauthenticatedError({
+						message: "invalid auth token authentication time",
+					});
+				}
+
+				const provider = payload.firebase?.sign_in_provider ?? "unknown";
+				return {
+					uid: payload.sub,
+					email: payload.email ?? null,
+					displayName: payload.name ?? null,
+					photoUrl: payload.picture ?? null,
+					phoneNumber: payload.phone_number ?? null,
+					provider,
+					emailVerified: payload.email_verified === true,
+					isAnonymous: provider === "anonymous",
+				} satisfies AuthUser;
+			});
+
+			return FirebaseAuth.of({ authenticateRequest });
+		}),
+	);
+}

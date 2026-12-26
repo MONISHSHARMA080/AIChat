@@ -1,27 +1,28 @@
 import { jsonSchema, tool } from "ai";
-import { Effect, Predicate, Schema } from "effect";
+import { Effect, Option, Predicate, Schema } from "effect";
 import {
+	FileStorage,
 	fileUrlForId,
-	getFileObject,
 	isReadableTextMediaType,
 	MAX_FILE_BYTES,
 	MAX_READABLE_TEXT_CHARS,
-	storeFile,
 	type FileRow,
 } from "../files/storage.ts";
-import { errorMessage, InternalError } from "../platform/errors.ts";
-import { runAgentEffect } from "../platform/runtime.ts";
-import { getChatFileById, getChatFilesMetadata } from "./repository.ts";
+import type { AppError } from "../platform/errors.ts";
+import { ChatRepository } from "./repository.ts";
 
 const MAX_GENERATED_FILES_PER_TURN = 10;
 
+export type ChatToolRunner = <A>(
+	effect: Effect.Effect<A, AppError, ChatRepository | FileStorage>,
+) => Promise<A>;
+
 interface ChatToolContext {
-	env: Env;
-	ctx: Pick<ExecutionContext, "waitUntil">;
 	uid: string;
 	chatId: string;
 	attachedFileIds: readonly string[];
 	generatedFiles: FileRow[];
+	runEffect: ChatToolRunner;
 }
 
 function toToolInputSchema<S extends Schema.Decoder<unknown>>(schema: S) {
@@ -61,9 +62,10 @@ function createListChatFilesTool(context: ChatToolContext) {
 		description: "List files uploaded or generated in this chat session.",
 		inputSchema: listChatFilesInputSchema,
 		execute: () =>
-			runAgentEffect(
+			context.runEffect(
 				Effect.gen(function* () {
-					const savedFiles = yield* getChatFilesMetadata(
+					const chats = yield* ChatRepository;
+					const savedFiles = yield* chats.getChatFilesMetadata(
 						context.uid,
 						context.chatId,
 						context.attachedFileIds,
@@ -82,9 +84,7 @@ function createListChatFilesTool(context: ChatToolContext) {
 						]),
 					);
 					return { files: [...filesById.values()] };
-				}),
-				context.env,
-				context.ctx,
+				}).pipe(Effect.withSpan("ChatTools.listChatFiles")),
 			),
 	});
 }
@@ -94,11 +94,13 @@ function createReadChatFileTool(context: ChatToolContext) {
 		description: "Read the text contents of a text-based file stored in this chat session.",
 		inputSchema: readChatFileInputSchema,
 		execute: ({ fileId }) =>
-			runAgentEffect(
+			context.runEffect(
 				Effect.gen(function* () {
+					const chats = yield* ChatRepository;
+					const files = yield* FileStorage;
+					const generated = context.generatedFiles.find((entry) => entry.id === fileId);
 					const file =
-						context.generatedFiles.find((entry) => entry.id === fileId) ??
-						(yield* getChatFileById(context.uid, context.chatId, fileId));
+						generated ?? Option.getOrUndefined(yield* chats.getChatFileById(context.uid, context.chatId, fileId));
 					if (!file) {
 						return { found: false, error: "file not found" };
 					}
@@ -112,21 +114,13 @@ function createReadChatFileTool(context: ChatToolContext) {
 							error: "binary file cannot be decoded as UTF-8 text",
 						};
 					}
-					const object = yield* getFileObject(file.r2Key, {
+					const maybeObject = yield* files.getFileObject(file.r2Key, {
 						range: { offset: 0, length: MAX_READABLE_TEXT_CHARS * 4 },
 					});
-					if (!object) {
+					if (Option.isNone(maybeObject)) {
 						return { found: false, error: "file missing from storage" };
 					}
-					const decoded = yield* Effect.tryPromise({
-						try: () => object.text(),
-						catch: errorMessage,
-					}).pipe(
-						Effect.tapError((error) =>
-							Effect.logError("r2_text_read_failed").pipe(Effect.annotateLogs({ fileId, error })),
-						),
-						Effect.mapError(() => new InternalError({ message: "failed to read file" })),
-					);
+					const decoded = yield* files.readTextObject(maybeObject.value, fileId);
 					const truncated =
 						decoded.length > MAX_READABLE_TEXT_CHARS || file.size > MAX_READABLE_TEXT_CHARS * 4;
 					return {
@@ -141,9 +135,7 @@ function createReadChatFileTool(context: ChatToolContext) {
 								? decoded.slice(0, MAX_READABLE_TEXT_CHARS).toWellFormed()
 								: decoded,
 					};
-				}),
-				context.env,
-				context.ctx,
+				}).pipe(Effect.withSpan("ChatTools.readChatFile")),
 			),
 	});
 }
@@ -154,7 +146,7 @@ function createTextFileTool(context: ChatToolContext) {
 			"Create a downloadable text, markdown, JSON, CSV, or code file to include in the assistant response.",
 		inputSchema: createTextFileInputSchema,
 		execute: ({ name, mimeType, content }) =>
-			runAgentEffect(
+			context.runEffect(
 				Effect.gen(function* () {
 					if (context.generatedFiles.length >= MAX_GENERATED_FILES_PER_TURN) {
 						return { created: false, error: "maximum generated file limit reached" };
@@ -167,7 +159,8 @@ function createTextFileTool(context: ChatToolContext) {
 						return { created: false, error: "file exceeds maximum byte size" };
 					}
 
-					const generatedFile = yield* storeFile({
+					const files = yield* FileStorage;
+					const generatedFile = yield* files.storeFile({
 						uid: context.uid,
 						chatId: context.chatId,
 						name,
@@ -184,9 +177,7 @@ function createTextFileTool(context: ChatToolContext) {
 						size: generatedFile.size,
 						url: fileUrlForId(generatedFile.id),
 					};
-				}),
-				context.env,
-				context.ctx,
+				}).pipe(Effect.withSpan("ChatTools.createTextFile")),
 			),
 	});
 }

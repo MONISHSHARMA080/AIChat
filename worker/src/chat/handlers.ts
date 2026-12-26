@@ -1,33 +1,14 @@
-import { getAgentByName } from "agents";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import type { AuthUser } from "../auth/firebase.ts";
-import { CloudflareEnv } from "../platform/env.ts";
-import {
-	errorMessage,
-	InternalError,
-	InvalidArgumentError,
-	NotFoundError,
-} from "../platform/errors.ts";
+import { InvalidArgumentError, NotFoundError } from "../platform/errors.ts";
 import { parseJsonBody } from "../platform/http.ts";
-import { getChatById, listChats } from "./repository.ts";
+import { ChatRepository, chatCursorSchema, chatIdSchema } from "./repository.ts";
+import { ChatSession } from "./session.ts";
 
 const DEFAULT_CHAT_LIST_LIMIT = 20;
 const MAX_CHAT_LIST_LIMIT = 50;
 
-const chatIdSchema = Schema.Trim.check(
-	Schema.isMinLength(1),
-	Schema.makeFilter((value) => !value.includes(":"), {
-		title: "chatId",
-		description: "chat id must not contain ':'",
-	}),
-);
-
 const decodeChatId = Schema.decodeUnknownEffect(chatIdSchema);
-
-const chatCursorSchema = Schema.Struct({
-	updatedAt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-	id: Schema.Trim.check(Schema.isMinLength(1)),
-});
 
 const listChatsBodySchema = Schema.Struct({
 	limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_CHAT_LIST_LIMIT })).pipe(
@@ -40,28 +21,6 @@ const listChatMessagesBodySchema = Schema.Struct({
 	chatId: chatIdSchema,
 });
 
-const fetchChatSession = Effect.fnUntraced(function* (
-	uid: string,
-	chatId: string,
-	request: Request,
-	logEvent: string,
-	failureMessage: string,
-) {
-	const env = yield* CloudflareEnv;
-	return yield* Effect.tryPromise({
-		try: async () => {
-			const sessionStub = await getAgentByName(env.CHAT_AGENT, `${uid}:${chatId}`);
-			return sessionStub.fetch(request);
-		},
-		catch: errorMessage,
-	}).pipe(
-		Effect.tapError((error) =>
-			Effect.logError(logEvent).pipe(Effect.annotateLogs({ uid, chatId, error })),
-		),
-		Effect.mapError(() => new InternalError({ message: failureMessage })),
-	);
-});
-
 export const handleChatAgentRequest = Effect.fn("handleChatAgentRequest")(function* (
 	request: Request,
 	user: AuthUser,
@@ -70,22 +29,24 @@ export const handleChatAgentRequest = Effect.fn("handleChatAgentRequest")(functi
 		return yield* new InvalidArgumentError({ message: "websocket upgrade required" });
 	}
 
-	const rawChatId = request.headers.get("X-Chat-Id");
-	let chatId: string;
+	const chats = yield* ChatRepository;
+	const sessions = yield* ChatSession;
+	const chatId = yield* Option.match(Option.fromNullishOr(request.headers.get("X-Chat-Id")), {
+		onNone: () => Effect.sync(() => crypto.randomUUID()),
+		onSome: (rawChatId) =>
+			Effect.gen(function* () {
+				const decoded = yield* decodeChatId(rawChatId).pipe(
+					Effect.mapError(() => new InvalidArgumentError({ message: "invalid chat id" })),
+				);
+				const chat = yield* chats.getChatById(user.uid, decoded);
+				if (Option.isNone(chat)) {
+					return yield* new NotFoundError({ message: "chat not found" });
+				}
+				return decoded;
+			}),
+	});
 
-	if (rawChatId === null) {
-		chatId = crypto.randomUUID();
-	} else {
-		chatId = yield* decodeChatId(rawChatId).pipe(
-			Effect.mapError(() => new InvalidArgumentError({ message: "invalid chat id" })),
-		);
-		const chat = yield* getChatById(user.uid, chatId);
-		if (!chat) {
-			return yield* new NotFoundError({ message: "chat not found" });
-		}
-	}
-
-	return yield* fetchChatSession(
+	return yield* sessions.fetch(
 		user.uid,
 		chatId,
 		request,
@@ -98,10 +59,11 @@ export const handleListChatsRequest = Effect.fn("handleListChatsRequest")(functi
 	request: Request,
 	user: AuthUser,
 ) {
+	const chats = yield* ChatRepository;
 	const { limit, cursor } = yield* parseJsonBody(request, listChatsBodySchema, {
 		allowEmpty: true,
 	});
-	const result = yield* listChats(user.uid, limit, cursor);
+	const result = yield* chats.listChats(user.uid, limit, Option.fromNullishOr(cursor));
 	return Response.json(result);
 });
 
@@ -109,12 +71,14 @@ export const handleListChatMessagesRequest = Effect.fn("handleListChatMessagesRe
 	request: Request,
 	user: AuthUser,
 ) {
+	const chats = yield* ChatRepository;
+	const sessions = yield* ChatSession;
 	const { chatId } = yield* parseJsonBody(request, listChatMessagesBodySchema);
-	const chat = yield* getChatById(user.uid, chatId);
-	if (!chat) {
+	const chat = yield* chats.getChatById(user.uid, chatId);
+	if (Option.isNone(chat)) {
 		return yield* new NotFoundError({ message: "chat not found" });
 	}
-	const response = yield* fetchChatSession(
+	const response = yield* sessions.fetch(
 		user.uid,
 		chatId,
 		new Request("https://chat-agent/get-messages"),

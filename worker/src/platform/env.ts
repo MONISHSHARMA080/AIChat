@@ -1,14 +1,22 @@
-import { Context, Effect } from "effect";
+import { Context, Effect, Layer } from "effect";
 import { InternalError } from "./errors.ts";
 
 export const REQUEST_TIMEOUT_MS = 15_000;
 
-export class CloudflareEnv extends Context.Service<CloudflareEnv, Env>()("aichat/CloudflareEnv") {}
+export class CloudflareEnv extends Context.Service<CloudflareEnv, Env>()("aichat/CloudflareEnv") {
+	static layer(env: Env): Layer.Layer<CloudflareEnv> {
+		return Layer.succeed(CloudflareEnv, env);
+	}
+}
 
 export class WorkerExecutionContext extends Context.Service<
 	WorkerExecutionContext,
 	Pick<ExecutionContext, "waitUntil">
->()("aichat/WorkerExecutionContext") {}
+>()("aichat/WorkerExecutionContext") {
+	static layer(ctx: Pick<ExecutionContext, "waitUntil">): Layer.Layer<WorkerExecutionContext> {
+		return Layer.succeed(WorkerExecutionContext, ctx);
+	}
+}
 
 type StringEnvKey = {
 	[K in keyof Env]: Env[K] extends string | undefined ? K : never;
