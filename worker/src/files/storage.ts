@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { isFileUIPart, type UIMessage } from "ai";
-import { DateTime, Effect, Predicate } from "effect";
-import { queryD1 } from "../platform/d1.ts";
+import { Context, DateTime, Effect, Layer, Option, Predicate } from "effect";
+import { D1 } from "../platform/d1.ts";
 import { CloudflareEnv } from "../platform/env.ts";
 import { errorMessage, InternalError } from "../platform/errors.ts";
 
@@ -73,146 +73,218 @@ export function prepareInsertFileStatement(db: D1Database, file: FileRow): D1Pre
 		);
 }
 
-export const insertFile = Effect.fn("insertFile")(function* (file: FileRow) {
-	const env = yield* CloudflareEnv;
-	yield* queryD1("insertFile", () => prepareInsertFileStatement(env.DB, file).run());
-});
+function makeStoreFile(bucket: R2Bucket) {
+	return Effect.fn("FileStorage.storeFile")(function* (input: StoreFileInput) {
+		const trimmedMime = input.mimeType.trim();
+		const safeMimeType = trimmedMime.includes("/")
+			? trimmedMime
+			: (input.fallbackMimeType ?? "application/octet-stream");
+		const fileName = input.name.trim() || "file";
+		const fileId = crypto.randomUUID();
+		const r2Key = `users/${input.uid}/files/${fileId}`;
 
-export const getFileById = Effect.fn("getFileById")(function* (userId: string, fileId: string) {
-	const env = yield* CloudflareEnv;
-	return yield* queryD1("getFileById", () =>
-		env.DB.prepare(`SELECT ${FILE_COLUMNS} FROM files WHERE id = ? AND userId = ? LIMIT 1`)
-			.bind(fileId, userId)
-			.first<FileRow>(),
-	);
-});
-
-export const storeFile = Effect.fn("storeFile")(function* (input: StoreFileInput) {
-	const env = yield* CloudflareEnv;
-	const trimmedMime = input.mimeType.trim();
-	const safeMimeType = trimmedMime.includes("/")
-		? trimmedMime
-		: (input.fallbackMimeType ?? "application/octet-stream");
-	const fileName = input.name.trim() || "file";
-	const fileId = crypto.randomUUID();
-	const r2Key = `users/${input.uid}/files/${fileId}`;
-
-	yield* Effect.tryPromise({
-		try: () =>
-			env.FILES_BUCKET.put(r2Key, input.bytes, {
-				httpMetadata: { contentType: safeMimeType },
-			}),
-		catch: errorMessage,
-	}).pipe(
-		Effect.tapError((error) =>
-			Effect.logError("r2_put_failed").pipe(Effect.annotateLogs({ r2Key, error })),
-		),
-		Effect.mapError(() => new InternalError({ message: "failed to store file" })),
-	);
-
-	return {
-		id: fileId,
-		chatId: input.chatId,
-		userId: input.uid,
-		name: fileName,
-		mimeType: safeMimeType,
-		size: input.bytes.byteLength,
-		r2Key,
-		createdAt: DateTime.toEpochMillis(yield* DateTime.now),
-	} satisfies FileRow;
-});
-
-export const deleteFiles = Effect.fn("deleteFiles")(function* (files: readonly FileRow[]) {
-	if (files.length === 0) {
-		return;
-	}
-	const env = yield* CloudflareEnv;
-	yield* Effect.tryPromise(() => env.FILES_BUCKET.delete(files.map((file) => file.r2Key))).pipe(
-		Effect.catch((error) =>
-			Effect.logError("r2_cleanup_failed").pipe(
-				Effect.annotateLogs({
-					count: files.length,
-					error: errorMessage(error),
+		yield* Effect.tryPromise({
+			try: () =>
+				bucket.put(r2Key, input.bytes, {
+					httpMetadata: { contentType: safeMimeType },
 				}),
+			catch: errorMessage,
+		}).pipe(
+			Effect.tapError((error) =>
+				Effect.logError("r2_put_failed").pipe(Effect.annotateLogs({ r2Key, error })),
 			),
-		),
-	);
-});
+			Effect.mapError(() => new InternalError({ message: "failed to store file" })),
+		);
 
-export const getFileObject = Effect.fn("getFileObject")(function* (
-	r2Key: string,
-	options?: R2GetOptions,
-) {
-	const env = yield* CloudflareEnv;
-	return yield* Effect.tryPromise({
-		try: () => env.FILES_BUCKET.get(r2Key, options),
-		catch: errorMessage,
-	}).pipe(
-		Effect.tapError((error) =>
-			Effect.logError("r2_get_failed").pipe(Effect.annotateLogs({ r2Key, error })),
-		),
-		Effect.mapError(() => new InternalError({ message: "failed to read file" })),
-	);
-});
+		return {
+			id: fileId,
+			chatId: input.chatId,
+			userId: input.uid,
+			name: fileName,
+			mimeType: safeMimeType,
+			size: input.bytes.byteLength,
+			r2Key,
+			createdAt: DateTime.toEpochMillis(yield* DateTime.now),
+		} satisfies FileRow;
+	});
+}
 
-export const hydrateModelMessages = Effect.fn("hydrateModelMessages")(function* (
-	messages: readonly UIMessage[],
-	uid: string,
+function makeHydrateModelMessages(
+	getFileObject: (
+		r2Key: string,
+		options?: R2GetOptions,
+	) => Effect.Effect<Option.Option<R2ObjectBody>, InternalError>,
 ) {
-	const recentStart = Math.max(0, messages.length - 5);
-	const recentIds = new Set<string>();
-	for (let i = messages.length - 1; i >= recentStart && recentIds.size < 4; i -= 1) {
-		for (const part of messages[i].parts) {
-			if (recentIds.size >= 4) break;
-			if (!isFileUIPart(part)) continue;
-			const fileId = extractFileIdFromUrl(part.url);
-			if (fileId) recentIds.add(fileId);
+	return Effect.fn("FileStorage.hydrateModelMessages")(function* (
+		messages: readonly UIMessage[],
+		uid: string,
+	) {
+		const recentStart = Math.max(0, messages.length - 5);
+		const recentIds = new Set<string>();
+		for (let i = messages.length - 1; i >= recentStart && recentIds.size < 4; i -= 1) {
+			for (const part of messages[i].parts) {
+				if (recentIds.size >= 4) break;
+				if (!isFileUIPart(part)) continue;
+				const fileId = extractFileIdFromUrl(part.url);
+				if (fileId) recentIds.add(fileId);
+			}
 		}
-	}
 
-	const entries = yield* Effect.forEach(
-		[...recentIds],
-		(fileId) =>
-			Effect.gen(function* () {
-				const object = yield* getFileObject(`users/${uid}/files/${fileId}`);
-				if (!object) return null;
-				if (object.size > MAX_FILE_BYTES) {
-					yield* Effect.promise(() => object.body.cancel().catch(() => undefined));
-					return null;
+		const entries = yield* Effect.forEach(
+			[...recentIds],
+			(fileId) =>
+				Effect.gen(function* () {
+					const maybeObject = yield* getFileObject(`users/${uid}/files/${fileId}`);
+					if (Option.isNone(maybeObject)) return null;
+					const object = maybeObject.value;
+					if (object.size > MAX_FILE_BYTES) {
+						yield* Effect.tryPromise(() => object.body.cancel()).pipe(Effect.ignore);
+						return null;
+					}
+					const mimeType = object.httpMetadata?.contentType ?? "application/octet-stream";
+					const arrayBuffer = yield* Effect.tryPromise({
+						try: () => object.arrayBuffer(),
+						catch: errorMessage,
+					}).pipe(
+						Effect.tapError((error) =>
+							Effect.logError("r2_hydrate_failed").pipe(
+								Effect.annotateLogs({ uid, fileId, error }),
+							),
+						),
+						Effect.mapError(() => new InternalError({ message: "failed to load chat attachments" })),
+					);
+					const base64 = Buffer.from(arrayBuffer).toString("base64");
+					return [fileId, { mimeType, url: `data:${mimeType};base64,${base64}` }] as const;
+				}),
+			{ concurrency: "unbounded" },
+		);
+
+		const dataUrls = new Map(entries.filter(Predicate.isNotNull));
+
+		return messages.map((message, index) => ({
+			...message,
+			parts: message.parts.map((part) => {
+				if (!isFileUIPart(part)) return part;
+				const fileId = extractFileIdFromUrl(part.url);
+				const hydrated = index >= recentStart && fileId ? dataUrls.get(fileId) : undefined;
+				if (hydrated) {
+					return { ...part, mediaType: hydrated.mimeType, url: hydrated.url };
 				}
-				const mimeType = object.httpMetadata?.contentType ?? "application/octet-stream";
-				const arrayBuffer = yield* Effect.tryPromise({
-					try: () => object.arrayBuffer(),
+				return {
+					type: "text" as const,
+					text: fileId
+						? `[File: ${part.filename ?? fileId} (${part.mediaType}), id: ${fileId}]`
+						: `[File: ${part.filename ?? "attachment"} (${part.mediaType})]`,
+				};
+			}),
+		}));
+	});
+}
+
+export class FileStorage extends Context.Service<
+	FileStorage,
+	{
+		readonly insertFile: (file: FileRow) => Effect.Effect<void, InternalError>;
+		readonly getFileById: (
+			userId: string,
+			fileId: string,
+		) => Effect.Effect<Option.Option<FileRow>, InternalError>;
+		readonly storeFile: (input: StoreFileInput) => Effect.Effect<FileRow, InternalError>;
+		readonly deleteFiles: (files: readonly FileRow[]) => Effect.Effect<void>;
+		readonly getFileObject: (
+			r2Key: string,
+			options?: R2GetOptions,
+		) => Effect.Effect<Option.Option<R2ObjectBody>, InternalError>;
+		readonly readTextObject: (
+			object: R2ObjectBody,
+			fileId: string,
+		) => Effect.Effect<string, InternalError>;
+		readonly hydrateModelMessages: (
+			messages: readonly UIMessage[],
+			uid: string,
+		) => Effect.Effect<UIMessage[], InternalError>;
+	}
+>()("aichat/files/FileStorage") {
+	static readonly layer = Layer.effect(
+		FileStorage,
+		Effect.gen(function* () {
+			const env = yield* CloudflareEnv;
+			const d1 = yield* D1;
+
+			const insertFile = Effect.fn("FileStorage.insertFile")(function* (file: FileRow) {
+				yield* d1.run("insertFile", (db) => prepareInsertFileStatement(db, file).run());
+			});
+
+			const getFileById = Effect.fn("FileStorage.getFileById")(function* (
+				userId: string,
+				fileId: string,
+			) {
+				const row = yield* d1.run("getFileById", (db) =>
+					db
+						.prepare(`SELECT ${FILE_COLUMNS} FROM files WHERE id = ? AND userId = ? LIMIT 1`)
+						.bind(fileId, userId)
+						.first<FileRow>(),
+				);
+				return Option.fromNullishOr(row);
+			});
+
+			const deleteFiles = Effect.fn("FileStorage.deleteFiles")(function* (
+				files: readonly FileRow[],
+			) {
+				if (files.length === 0) {
+					return;
+				}
+				yield* Effect.tryPromise(() =>
+					env.FILES_BUCKET.delete(files.map((file) => file.r2Key)),
+				).pipe(
+					Effect.catch((error) =>
+						Effect.logError("r2_cleanup_failed").pipe(
+							Effect.annotateLogs({ count: files.length, error: errorMessage(error) }),
+						),
+					),
+				);
+			});
+
+			const getFileObject = Effect.fn("FileStorage.getFileObject")(function* (
+				r2Key: string,
+				options?: R2GetOptions,
+			) {
+				const object = yield* Effect.tryPromise({
+					try: () => env.FILES_BUCKET.get(r2Key, options),
 					catch: errorMessage,
 				}).pipe(
 					Effect.tapError((error) =>
-						Effect.logError("r2_hydrate_failed").pipe(Effect.annotateLogs({ uid, fileId, error })),
+						Effect.logError("r2_get_failed").pipe(Effect.annotateLogs({ r2Key, error })),
 					),
-					Effect.mapError(() => new InternalError({ message: "failed to load chat attachments" })),
+					Effect.mapError(() => new InternalError({ message: "failed to read file" })),
 				);
-				const base64 = Buffer.from(arrayBuffer).toString("base64");
-				return [fileId, { mimeType, url: `data:${mimeType};base64,${base64}` }] as const;
-			}),
-		{ concurrency: "unbounded" },
-	);
+				return Option.fromNullishOr(object);
+			});
 
-	const dataUrls = new Map(entries.filter(Predicate.isNotNull));
+			const readTextObject = Effect.fn("FileStorage.readTextObject")(function* (
+				object: R2ObjectBody,
+				fileId: string,
+			) {
+				return yield* Effect.tryPromise({
+					try: () => object.text(),
+					catch: errorMessage,
+				}).pipe(
+					Effect.tapError((error) =>
+						Effect.logError("r2_text_read_failed").pipe(Effect.annotateLogs({ fileId, error })),
+					),
+					Effect.mapError(() => new InternalError({ message: "failed to read file" })),
+				);
+			});
 
-	return messages.map((message, index) => ({
-		...message,
-		parts: message.parts.map((part) => {
-			if (!isFileUIPart(part)) return part;
-			const fileId = extractFileIdFromUrl(part.url);
-			const hydrated = index >= recentStart && fileId ? dataUrls.get(fileId) : undefined;
-			if (hydrated) {
-				return { ...part, mediaType: hydrated.mimeType, url: hydrated.url };
-			}
-			return {
-				type: "text" as const,
-				text: fileId
-					? `[File: ${part.filename ?? fileId} (${part.mediaType}), id: ${fileId}]`
-					: `[File: ${part.filename ?? "attachment"} (${part.mediaType})]`,
-			};
+			return FileStorage.of({
+				insertFile,
+				getFileById,
+				storeFile: makeStoreFile(env.FILES_BUCKET),
+				deleteFiles,
+				getFileObject,
+				readTextObject,
+				hydrateModelMessages: makeHydrateModelMessages(getFileObject),
+			});
 		}),
-	}));
-});
+	);
+}

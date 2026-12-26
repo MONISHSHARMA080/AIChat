@@ -20,15 +20,11 @@ import {
 	type UIMessage,
 	type UIMessageChunk,
 } from "ai";
-import { Cause, DateTime, Effect, Exit, Option, Predicate, Schema } from "effect";
-import { deductCoins, extractStepCostUsd, getUserUsage } from "../billing/revenuecat.ts";
-import {
-	deleteFiles,
-	extractFileIdFromUrl,
-	hydrateModelMessages,
-	type FileRow,
-} from "../files/storage.ts";
-import { fetchModelCatalog } from "../models/catalog.ts";
+import { Cause, DateTime, Effect, Exit, ManagedRuntime, Option, Predicate, Schema } from "effect";
+import { Billing, extractStepCostUsd } from "../billing/revenuecat.ts";
+import { extractFileIdFromUrl, FileStorage, type FileRow } from "../files/storage.ts";
+import { makeAppLayer, type AppServices } from "../layers.ts";
+import { ModelCatalogService } from "../models/catalog.ts";
 import { requireEnv } from "../platform/env.ts";
 import {
 	errorMessage,
@@ -38,8 +34,8 @@ import {
 	UnavailableError,
 	type AppError,
 } from "../platform/errors.ts";
-import { logErrorSync, runAgentEffect, runAgentEffectExit } from "../platform/runtime.ts";
-import { saveChatTurn } from "./repository.ts";
+import { unwrapAgentExit } from "../platform/runtime.ts";
+import { ChatRepository } from "./repository.ts";
 import { createChatTools } from "./tools.ts";
 
 const AGENT_INSTRUCTIONS =
@@ -119,12 +115,66 @@ function createBillingErrorTransform(
 	});
 }
 
+const prepareChatTurn = Effect.fn("ChatAgent.prepareTurn")(function* (
+	uid: string,
+	body: unknown,
+	currentMessages: readonly UIMessage[],
+) {
+	const parsedBody = yield* decodeChatRequestBody(body).pipe(
+		Effect.mapError((error) => new InvalidArgumentError({ message: error.message })),
+	);
+	const modelCatalog = yield* ModelCatalogService;
+	const catalog = yield* modelCatalog.fetchModelCatalog();
+	const selectedModel = catalog.models.find((entry) => entry.id === parsedBody.model);
+	if (!selectedModel) {
+		return yield* new InvalidArgumentError({ message: "unsupported model" });
+	}
+	const requestedReasoning = parsedBody.reasoning ?? undefined;
+	if (
+		requestedReasoning &&
+		requestedReasoning !== "provider-default" &&
+		!selectedModel.reasoning.includes(requestedReasoning)
+	) {
+		return yield* new InvalidArgumentError({ message: "unsupported reasoning level" });
+	}
+	const gatewayApiKey = yield* requireEnv("AI_GATEWAY_API_KEY");
+	const billing = yield* Billing;
+	const coinBalance = (yield* billing.getUserUsage(uid)).balance;
+	if (coinBalance <= 0) {
+		return yield* new ResourceExhaustedError({ message: "insufficient credits" });
+	}
+	const files = yield* FileStorage;
+	const hydratedMessages = yield* files.hydrateModelMessages(currentMessages, uid);
+	const utcDate = DateTime.formatIsoDateUtc(yield* DateTime.now);
+	return {
+		model: selectedModel.id,
+		reasoning: requestedReasoning,
+		gatewayApiKey,
+		coinBalance,
+		hydratedMessages,
+		utcDate,
+	};
+});
+
 export class ChatAgent extends AIChatAgent<Env> {
 	private activeTurns = new Map<string, ActiveTurn>();
+	private agentRuntime?: ManagedRuntime.ManagedRuntime<AppServices, never>;
+
+	private get runtime() {
+		if (!this.agentRuntime) {
+			this.agentRuntime = ManagedRuntime.make(makeAppLayer(this.env, this.ctx));
+		}
+		return this.agentRuntime;
+	}
 
 	private get identity(): { uid: string; chatId: string } {
 		const [uid = "", chatId = ""] = this.name.split(":");
 		return { uid, chatId };
+	}
+
+	private async runEffect<A>(effect: Effect.Effect<A, AppError, AppServices>): Promise<A> {
+		const exit = await this.runtime.runPromiseExit(effect);
+		return unwrapAgentExit(exit);
 	}
 
 	override validateStateChange(_nextState: unknown, source: Connection | "server"): void {
@@ -135,13 +185,13 @@ export class ChatAgent extends AIChatAgent<Env> {
 
 	async deductTurnCoins(payload: BillingPayload): Promise<void> {
 		const { uid } = this.identity;
-		await runAgentEffect(
-			deductCoins(uid, payload.gatewayCostUsd, payload.idempotencyKey).pipe(
+		await this.runEffect(
+			Billing.use((billing) =>
+				billing.deductCoins(uid, payload.gatewayCostUsd, payload.idempotencyKey),
+			).pipe(
 				Effect.catchTag("ResourceExhaustedError", () => Effect.void),
 				Effect.asVoid,
 			),
-			this.env,
-			this.ctx,
 		);
 	}
 
@@ -151,40 +201,8 @@ export class ChatAgent extends AIChatAgent<Env> {
 	): Promise<Response> {
 		const { uid, chatId } = this.identity;
 		const currentMessages = this.messages;
-		const prepared = await runAgentEffect(
-			Effect.gen(function* () {
-				const parsedBody = yield* decodeChatRequestBody(options?.body ?? {}).pipe(
-					Effect.mapError((error) => new InvalidArgumentError({ message: error.message })),
-				);
-				const catalog = yield* fetchModelCatalog();
-				const selectedModel = catalog.models.find((entry) => entry.id === parsedBody.model);
-				if (!selectedModel) {
-					return yield* new InvalidArgumentError({ message: "unsupported model" });
-				}
-				const requestedReasoning = parsedBody.reasoning ?? undefined;
-				if (
-					requestedReasoning &&
-					requestedReasoning !== "provider-default" &&
-					!selectedModel.reasoning.includes(requestedReasoning)
-				) {
-					return yield* new InvalidArgumentError({ message: "unsupported reasoning level" });
-				}
-				const gatewayApiKey = yield* requireEnv("AI_GATEWAY_API_KEY");
-				const coinBalance = (yield* getUserUsage(uid)).balance;
-				if (coinBalance <= 0) {
-					return yield* new ResourceExhaustedError({ message: "insufficient credits" });
-				}
-				const hydratedMessages = yield* hydrateModelMessages(currentMessages, uid);
-				return {
-					model: selectedModel.id,
-					reasoning: requestedReasoning,
-					gatewayApiKey,
-					coinBalance,
-					hydratedMessages,
-				};
-			}),
-			this.env,
-			this.ctx,
+		const prepared = await this.runEffect(
+			prepareChatTurn(uid, options?.body ?? {}, currentMessages),
 		);
 
 		const latestUserMessage = currentMessages.findLast((message) => message.role === "user");
@@ -221,6 +239,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 			gatewayApiKey: prepared.gatewayApiKey,
 			hydratedMessages: prepared.hydratedMessages,
 			reasoning: prepared.reasoning,
+			utcDate: prepared.utcDate,
 			abortSignal: options?.abortSignal,
 		});
 	}
@@ -232,15 +251,15 @@ export class ChatAgent extends AIChatAgent<Env> {
 		gatewayApiKey: string;
 		hydratedMessages: UIMessage[];
 		reasoning: ReasoningLevel | undefined;
+		utcDate: string;
 		abortSignal?: AbortSignal;
 	}): Promise<Response> {
 		const tools = createChatTools({
-			env: this.env,
-			ctx: this.ctx,
 			uid: params.uid,
 			chatId: params.chatId,
 			attachedFileIds: params.turn.attachedFileIds,
 			generatedFiles: params.turn.generatedFiles,
+			runEffect: (effect) => this.runEffect(effect),
 		});
 		const modelMessages = pruneMessages({
 			messages: await convertToModelMessages(params.hydratedMessages, { tools }),
@@ -261,7 +280,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 
 		const result = streamText({
 			model: createGateway({ apiKey: params.gatewayApiKey })(params.turn.modelId),
-			instructions: `${AGENT_INSTRUCTIONS} Current UTC date: ${new Date().toISOString().slice(0, 10)}.`,
+			instructions: `${AGENT_INSTRUCTIONS} Current UTC date: ${params.utcDate}.`,
 			messages: modelMessages,
 			tools,
 			timeout: { totalMs: 300_000, stepMs: 120_000, chunkMs: 30_000 },
@@ -291,11 +310,15 @@ export class ChatAgent extends AIChatAgent<Env> {
 			tools,
 			sendSources: true,
 			onError: (error) => {
-				logErrorSync("chat_stream_error", {
-					uid: params.uid,
-					chatId: params.chatId,
-					error: errorMessage(error),
-				});
+				this.runtime.runSync(
+					Effect.logError("chat_stream_error").pipe(
+						Effect.annotateLogs({
+							uid: params.uid,
+							chatId: params.chatId,
+							error: errorMessage(error),
+						}),
+					),
+				);
 				return isAppError(error) ? error.message : "An error occurred.";
 			},
 		}).pipeThrough(createBillingErrorTransform(params.turn));
@@ -319,10 +342,8 @@ export class ChatAgent extends AIChatAgent<Env> {
 		}
 
 		const idempotencyKey = `${turn.requestId}:step:${turn.stepIndex}`;
-		const exit = await runAgentEffectExit(
-			deductCoins(uid, stepCostUsd, idempotencyKey),
-			this.env,
-			this.ctx,
+		const exit = await this.runtime.runPromiseExit(
+			Billing.use((billing) => billing.deductCoins(uid, stepCostUsd, idempotencyKey)),
 		);
 
 		if (Exit.isFailure(exit)) {
@@ -331,28 +352,42 @@ export class ChatAgent extends AIChatAgent<Env> {
 				? errorOption.value
 				: new UnavailableError({ message: "billing deduction failed" });
 			turn.billingError = billingError;
-			logErrorSync("chat_step_billing_failed", {
-				uid,
-				chatId,
-				stepIndex: turn.stepIndex,
-				error: billingError.message,
-			});
-			if (billingError._tag === "UnavailableError") {
-				try {
-					await this.queue(
-						"deductTurnCoins",
-						{ gatewayCostUsd: stepCostUsd, idempotencyKey },
-						{ id: idempotencyKey, retry: { maxAttempts: 5, baseDelayMs: 500, maxDelayMs: 3000 } },
+			const agent = this;
+			await this.runtime.runPromiseExit(
+				Effect.gen(function* () {
+					yield* Effect.logError("chat_step_billing_failed").pipe(
+						Effect.annotateLogs({
+							uid,
+							chatId,
+							stepIndex: turn.stepIndex,
+							error: billingError.message,
+						}),
 					);
-				} catch (queueError) {
-					logErrorSync("chat_step_billing_queue_failed", {
-						uid,
-						chatId,
-						stepIndex: turn.stepIndex,
-						error: errorMessage(queueError),
-					});
-				}
-			}
+					if (billingError._tag === "UnavailableError") {
+						yield* Effect.tryPromise(() =>
+							agent.queue(
+								"deductTurnCoins",
+								{ gatewayCostUsd: stepCostUsd, idempotencyKey },
+								{
+									id: idempotencyKey,
+									retry: { maxAttempts: 5, baseDelayMs: 500, maxDelayMs: 3000 },
+								},
+							),
+						).pipe(
+							Effect.catch((queueError) =>
+								Effect.logError("chat_step_billing_queue_failed").pipe(
+									Effect.annotateLogs({
+										uid,
+										chatId,
+										stepIndex: turn.stepIndex,
+										error: errorMessage(queueError),
+									}),
+								),
+							),
+						);
+					}
+				}),
+			);
 			turnAbortController.abort(billingError);
 			return;
 		}
@@ -374,7 +409,9 @@ export class ChatAgent extends AIChatAgent<Env> {
 
 		const { uid, chatId } = this.identity;
 		if (result.status !== "completed" || turn.billingError !== null) {
-			await runAgentEffectExit(deleteFiles(turn.generatedFiles), this.env, this.ctx);
+			await this.runtime.runPromiseExit(
+				FileStorage.use((files) => files.deleteFiles(turn.generatedFiles)),
+			);
 			return;
 		}
 
@@ -382,29 +419,31 @@ export class ChatAgent extends AIChatAgent<Env> {
 			getMessageText(result.message).slice(0, 200) ||
 			(turn.generatedFiles.length > 0 ? "[file]" : "");
 
-		await runAgentEffectExit(
+		await this.runtime.runPromiseExit(
 			Effect.gen(function* () {
+				const chats = yield* ChatRepository;
+				const files = yield* FileStorage;
 				const at = DateTime.toEpochMillis(yield* DateTime.now);
-				yield* saveChatTurn({
-					userId: uid,
-					chatId,
-					title: turn.title,
-					modelId: turn.modelId,
-					preview,
-					at,
-					attachedFileIds: turn.attachedFileIds,
-					generatedFiles: turn.generatedFiles,
-				});
-			}).pipe(
-				Effect.tapCause((cause) =>
-					Effect.logError("chat_turn_save_failed").pipe(
-						Effect.annotateLogs({ uid, chatId, error: Cause.pretty(cause) }),
-						Effect.andThen(deleteFiles(turn.generatedFiles)),
-					),
-				),
-			),
-			this.env,
-			this.ctx,
+				yield* chats
+					.saveChatTurn({
+						userId: uid,
+						chatId,
+						title: turn.title,
+						modelId: turn.modelId,
+						preview,
+						at,
+						attachedFileIds: turn.attachedFileIds,
+						generatedFiles: turn.generatedFiles,
+					})
+					.pipe(
+						Effect.onError((cause) =>
+							Effect.logError("chat_turn_save_failed").pipe(
+								Effect.annotateLogs({ uid, chatId, error: Cause.pretty(cause) }),
+								Effect.andThen(files.deleteFiles(turn.generatedFiles)),
+							),
+						),
+					);
+			}),
 		);
 	}
 }

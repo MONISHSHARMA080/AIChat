@@ -1,8 +1,20 @@
-import { Cause, Effect, Exit, Logger, Option } from "effect";
+import { Cause, Effect, Exit, Layer, Logger, Option } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { D1 } from "./d1.ts";
 import { CloudflareEnv, WorkerExecutionContext } from "./env.ts";
 import { toErrorResponse, type AppError } from "./errors.ts";
 
 export const jsonLoggerLayer = Logger.layer([Logger.consoleJson]);
+
+export function makePlatformLayer(env: Env, ctx: Pick<ExecutionContext, "waitUntil">) {
+	const base = Layer.mergeAll(
+		CloudflareEnv.layer(env),
+		WorkerExecutionContext.layer(ctx),
+		FetchHttpClient.layer,
+		jsonLoggerLayer,
+	);
+	return D1.layer.pipe(Layer.provideMerge(base));
+}
 
 export function logErrorSync(event: string, fields: Record<string, unknown>): void {
 	Effect.runSync(
@@ -10,18 +22,11 @@ export function logErrorSync(event: string, fields: Record<string, unknown>): vo
 	);
 }
 
-export async function runWorkerEffect(
-	effect: Effect.Effect<Response, AppError, CloudflareEnv | WorkerExecutionContext>,
-	env: Env,
-	ctx: ExecutionContext,
+export async function runWorkerEffect<R>(
+	effect: Effect.Effect<Response, AppError, R>,
+	layer: Layer.Layer<R>,
 ): Promise<Response> {
-	const exit = await Effect.runPromiseExit(
-		effect.pipe(
-			Effect.provideService(CloudflareEnv, env),
-			Effect.provideService(WorkerExecutionContext, ctx),
-			Effect.provide(jsonLoggerLayer),
-		),
-	);
+	const exit = await Effect.runPromiseExit(effect.pipe(Effect.provide(layer)));
 	if (Exit.isSuccess(exit)) {
 		return exit.value;
 	}
@@ -36,26 +41,7 @@ export async function runWorkerEffect(
 	);
 }
 
-export function runAgentEffectExit<A, E>(
-	effect: Effect.Effect<A, E, CloudflareEnv | WorkerExecutionContext>,
-	env: Env,
-	ctx: Pick<ExecutionContext, "waitUntil">,
-): Promise<Exit.Exit<A, E>> {
-	return Effect.runPromiseExit(
-		effect.pipe(
-			Effect.provideService(CloudflareEnv, env),
-			Effect.provideService(WorkerExecutionContext, ctx),
-			Effect.provide(jsonLoggerLayer),
-		),
-	);
-}
-
-export async function runAgentEffect<A>(
-	effect: Effect.Effect<A, AppError, CloudflareEnv | WorkerExecutionContext>,
-	env: Env,
-	ctx: Pick<ExecutionContext, "waitUntil">,
-): Promise<A> {
-	const exit = await runAgentEffectExit(effect, env, ctx);
+export function unwrapAgentExit<A>(exit: Exit.Exit<A, AppError>): A {
 	if (Exit.isSuccess(exit)) {
 		return exit.value;
 	}

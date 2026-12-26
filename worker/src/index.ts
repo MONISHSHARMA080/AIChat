@@ -1,14 +1,15 @@
 import { Effect } from "effect";
-import { authenticateRequest } from "./auth/firebase.ts";
-import { upsertUser } from "./auth/users.ts";
-import { getUserUsage } from "./billing/revenuecat.ts";
+import { FirebaseAuth } from "./auth/firebase.ts";
+import { UserRepository } from "./auth/users.ts";
+import { Billing } from "./billing/revenuecat.ts";
 import {
 	handleChatAgentRequest,
 	handleListChatMessagesRequest,
 	handleListChatsRequest,
 } from "./chat/handlers.ts";
 import { handleDownloadFileRequest, handleUploadFileRequest } from "./files/handlers.ts";
-import { fetchModelCatalog } from "./models/catalog.ts";
+import { makeAppLayer } from "./layers.ts";
+import { ModelCatalogService } from "./models/catalog.ts";
 import { MethodNotAllowedError, NotFoundError } from "./platform/errors.ts";
 import { runWorkerEffect } from "./platform/runtime.ts";
 
@@ -31,18 +32,25 @@ const routeRequest = Effect.fn("routeRequest")(function* (request: Request) {
 		return Response.json({ status: "ok" });
 	}
 
-	const user = yield* authenticateRequest(request);
+	const auth = yield* FirebaseAuth;
+	const user = yield* auth.authenticateRequest(request);
 
 	switch (pathname) {
-		case "/auth/sync":
+		case "/auth/sync": {
 			yield* assertMethod(request, "POST");
-			return Response.json(yield* upsertUser(user));
-		case "/usage":
+			const users = yield* UserRepository;
+			return Response.json(yield* users.upsertUser(user));
+		}
+		case "/usage": {
 			yield* assertMethod(request, "GET");
-			return Response.json(yield* getUserUsage(user.uid));
-		case "/models":
+			const billing = yield* Billing;
+			return Response.json(yield* billing.getUserUsage(user.uid));
+		}
+		case "/models": {
 			yield* assertMethod(request, "GET");
-			return Response.json(yield* fetchModelCatalog());
+			const modelCatalog = yield* ModelCatalogService;
+			return Response.json(yield* modelCatalog.fetchModelCatalog());
+		}
 		case "/agents/chat-agent":
 			return yield* handleChatAgentRequest(request, user);
 		case "/chats/list":
@@ -64,6 +72,6 @@ const routeRequest = Effect.fn("routeRequest")(function* (request: Request) {
 
 export default {
 	fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-		return runWorkerEffect(routeRequest(request), env, ctx);
+		return runWorkerEffect(routeRequest(request), makeAppLayer(env, ctx));
 	},
 } satisfies ExportedHandler<Env>;

@@ -1,16 +1,8 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import type { AuthUser } from "../auth/firebase.ts";
 import { InvalidArgumentError, NotFoundError } from "../platform/errors.ts";
 import { parseJsonBody } from "../platform/http.ts";
-import {
-	deleteFiles,
-	fileUrlForId,
-	getFileById,
-	getFileObject,
-	insertFile,
-	MAX_FILE_BYTES,
-	storeFile,
-} from "./storage.ts";
+import { FileStorage, fileUrlForId, MAX_FILE_BYTES } from "./storage.ts";
 
 const downloadFileBodySchema = Schema.Struct({
 	fileId: Schema.Trim.check(Schema.isMinLength(1)),
@@ -20,6 +12,7 @@ export const handleUploadFileRequest = Effect.fn("handleUploadFileRequest")(func
 	request: Request,
 	user: AuthUser,
 ) {
+	const fileStorage = yield* FileStorage;
 	const contentLength = Number(request.headers.get("Content-Length"));
 	if (Number.isFinite(contentLength) && contentLength > MAX_FILE_BYTES + 64 * 1024) {
 		return yield* new InvalidArgumentError({ message: "file exceeds maximum byte size" });
@@ -46,7 +39,7 @@ export const handleUploadFileRequest = Effect.fn("handleUploadFileRequest")(func
 		catch: () => new InvalidArgumentError({ message: "failed to read file bytes" }),
 	});
 
-	const stored = yield* storeFile({
+	const stored = yield* fileStorage.storeFile({
 		uid: user.uid,
 		chatId: null,
 		name: (entry.name || "file").slice(0, 255),
@@ -54,7 +47,9 @@ export const handleUploadFileRequest = Effect.fn("handleUploadFileRequest")(func
 		bytes,
 	});
 
-	yield* insertFile(stored).pipe(Effect.tapCause(() => deleteFiles([stored])));
+	yield* fileStorage
+		.insertFile(stored)
+		.pipe(Effect.onError(() => fileStorage.deleteFiles([stored])));
 
 	return Response.json(
 		{
@@ -73,16 +68,19 @@ export const handleDownloadFileRequest = Effect.fn("handleDownloadFileRequest")(
 	request: Request,
 	user: AuthUser,
 ) {
+	const fileStorage = yield* FileStorage;
 	const { fileId } = yield* parseJsonBody(request, downloadFileBodySchema);
-	const fileRow = yield* getFileById(user.uid, fileId);
-	if (!fileRow) {
+	const maybeFileRow = yield* fileStorage.getFileById(user.uid, fileId);
+	if (Option.isNone(maybeFileRow)) {
 		return yield* new NotFoundError({ message: "file not found" });
 	}
+	const fileRow = maybeFileRow.value;
 
-	const object = yield* getFileObject(fileRow.r2Key);
-	if (!object) {
+	const maybeObject = yield* fileStorage.getFileObject(fileRow.r2Key);
+	if (Option.isNone(maybeObject)) {
 		return yield* new NotFoundError({ message: "file not found" });
 	}
+	const object = maybeObject.value;
 
 	const headers = new Headers({
 		"Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(fileRow.name.toWellFormed())}`,
