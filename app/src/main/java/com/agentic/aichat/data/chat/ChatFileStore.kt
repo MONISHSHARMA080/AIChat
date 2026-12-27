@@ -10,6 +10,7 @@ import com.agentic.aichat.data.chat.db.entity.ChatAttachment
 import com.agentic.aichat.util.log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.ktor.utils.io.jvm.javaio.toInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import javax.inject.Inject
@@ -145,12 +146,23 @@ class ChatFileStore @Inject constructor(
 	}
 
 	private fun readBoundedBytes(file: File?, uri: String, maxBytes: Int): ByteArray? = try {
-		when {
-			file != null && file.exists() -> file.inputStream().use { it.readNBytes(maxBytes + 1) }
-			uri.isNotEmpty() -> context.contentResolver
-				.openInputStream(uri.toUri())
-				?.use { it.readNBytes(maxBytes + 1) }
+		val stream = when {
+			file != null && file.exists() -> file.inputStream()
+			uri.isNotEmpty() -> context.contentResolver.openInputStream(uri.toUri())
 			else -> null
+		}
+		stream?.use { input ->
+			val limit = maxBytes + 1
+			val out = ByteArrayOutputStream(minOf(limit, 8 * 1024))
+			val buffer = ByteArray(8 * 1024)
+			var total = 0
+			while (total < limit) {
+				val read = input.read(buffer, 0, minOf(buffer.size, limit - total))
+				if (read == -1) break
+				out.write(buffer, 0, read)
+				total += read
+			}
+			out.toByteArray()
 		}
 	} catch (_: IOException) {
 		null

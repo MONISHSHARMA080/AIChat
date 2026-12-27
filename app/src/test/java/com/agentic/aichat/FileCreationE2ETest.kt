@@ -259,10 +259,9 @@ class FileCreationE2ETest {
 				ChatScreenContent(
 					state = uiState,
 					onSendMessage = {},
-					onRetryMessage = {},
 					onRetryModels = {},
 					onSelectModel = {},
-					onClearError = {},
+					onClearError = { _ -> },
 					onFileClick = { clicked ->
 						uiState = uiState.copy(
 							filePreview = FilePreviewState(

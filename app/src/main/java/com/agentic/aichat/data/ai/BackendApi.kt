@@ -6,7 +6,6 @@ import com.agentic.aichat.data.chat.ChatError
 import com.agentic.aichat.data.chat.db.entity.ChatAttachment
 import com.agentic.aichat.util.log
 import io.ktor.client.HttpClient
-import io.ktor.client.call.NoTransformationFoundException
 import io.ktor.client.call.body
 import io.ktor.client.plugins.ResponseException
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
@@ -18,7 +17,6 @@ import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
@@ -29,13 +27,10 @@ import io.ktor.http.appendPathSegments
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.http.takeFrom
-import io.ktor.serialization.ContentConvertException
 import io.ktor.utils.io.ByteReadChannel
-import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
 @Singleton
@@ -44,19 +39,29 @@ class BackendApi @Inject constructor(
 	private val json: Json,
 ) {
 	suspend fun listModels(): Outcome<ListModelsResponseDto, ChatError> =
-		execute(
+		executeBackendRequest(
+			json = json,
 			request = { client.get("models") },
 			decode = { it.body<ListModelsResponseDto>() },
 		)
 
 	suspend fun syncUser(): Outcome<Unit, ChatError> =
-		execute(
+		executeBackendRequest(
+			json = json,
 			request = { client.post("auth/sync") },
 			decode = {},
 		)
 
+	suspend fun deleteAccount(): Outcome<Unit, ChatError> =
+		executeBackendRequest(
+			json = json,
+			request = { client.post("auth/delete") },
+			decode = {},
+		)
+
 	suspend fun getUsage(): Outcome<UsageResponseDto, ChatError> =
-		execute(
+		executeBackendRequest(
+			json = json,
 			request = { client.get("usage") },
 			decode = { it.body<UsageResponseDto>() },
 		)
@@ -65,7 +70,8 @@ class BackendApi @Inject constructor(
 		limit: Int = 20,
 		cursor: ChatListCursorDto? = null,
 	): Outcome<ListChatsResponseDto, ChatError> =
-		execute(
+		executeBackendRequest(
+			json = json,
 			request = {
 				client.post("chats/list") {
 					contentType(ContentType.Application.Json)
@@ -76,7 +82,8 @@ class BackendApi @Inject constructor(
 		)
 
 	suspend fun getChatMessages(chatId: String): Outcome<List<RemoteUiMessageDto>, ChatError> =
-		execute(
+		executeBackendRequest(
+			json = json,
 			request = {
 				client.post("chats/messages/list") {
 					contentType(ContentType.Application.Json)
@@ -91,7 +98,8 @@ class BackendApi @Inject constructor(
 		mimeType: String,
 		bytes: ByteArray,
 	): Outcome<ChatAttachment, ChatError> =
-		execute(
+		executeBackendRequest(
+			json = json,
 			request = {
 				val safeName = name.replace("\"", "_").replace("\r", "").replace("\n", "")
 				client.submitFormWithBinaryData(
@@ -161,39 +169,5 @@ class BackendApi @Inject constructor(
 	} catch (error: Exception) {
 		log("chat websocket open failed: $error")
 		Outcome.Err(ChatError.ServiceUnavailable)
-	}
-
-	private suspend fun <T> execute(
-		request: suspend () -> HttpResponse,
-		decode: suspend (HttpResponse) -> T,
-	): Outcome<T, ChatError> {
-		val response = try {
-			request()
-		} catch (error: CancellationException) {
-			throw error
-		} catch (error: Exception) {
-			log("backend request failed: $error")
-			return Outcome.Err(ChatError.ServiceUnavailable)
-		}
-		if (!response.status.isSuccess()) {
-			return Outcome.Err(parseBackendError(json, response.status.value, readErrorBodyOrNull(response)))
-		}
-		return try {
-			Outcome.Ok(decode(response))
-		} catch (error: CancellationException) {
-			throw error
-		} catch (error: IOException) {
-			log("backend response read failed: $error")
-			Outcome.Err(ChatError.ServiceUnavailable)
-		} catch (error: SerializationException) {
-			log("backend response decode failed: $error")
-			Outcome.Err(ChatError.ServiceUnavailable)
-		} catch (error: ContentConvertException) {
-			log("backend response convert failed: $error")
-			Outcome.Err(ChatError.ServiceUnavailable)
-		} catch (error: NoTransformationFoundException) {
-			log("backend response transform failed: $error")
-			Outcome.Err(ChatError.ServiceUnavailable)
-		}
 	}
 }

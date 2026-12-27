@@ -21,9 +21,11 @@ import {
 	type UIMessageChunk,
 } from "ai";
 import { Cause, DateTime, Effect, Exit, ManagedRuntime, Option, Predicate, Schema } from "effect";
+import { UserRepository } from "../auth/users.ts";
 import { Billing, extractStepCostUsd } from "../billing/revenuecat.ts";
 import { extractFileIdFromUrl, FileStorage, type FileRow } from "../files/storage.ts";
 import { makeAppLayer, type AppServices } from "../layers.ts";
+import { loadTurnMcpTools } from "../mcp/client.ts";
 import { ModelCatalogService } from "../models/catalog.ts";
 import { requireEnv } from "../platform/env.ts";
 import {
@@ -31,6 +33,7 @@ import {
 	InvalidArgumentError,
 	isAppError,
 	ResourceExhaustedError,
+	UnauthenticatedError,
 	UnavailableError,
 	type AppError,
 } from "../platform/errors.ts";
@@ -39,7 +42,7 @@ import { ChatRepository } from "./repository.ts";
 import { createChatTools } from "./tools.ts";
 
 const AGENT_INSTRUCTIONS =
-	"You are a concise, helpful AI assistant. You have tools to inspect chat files, create downloadable text files, and execute Linux bash commands in an isolated sandbox (default working directory is a per-chat folder under /workspace, with bash, Python 3, Node.js, Bun, git, curl, and jq). Use tools only when they genuinely help answer the user's request.";
+	"You are a concise, helpful AI assistant. You have tools to inspect chat files, create downloadable text files, and execute Linux bash commands in an isolated sandbox (default working directory is a per-chat folder under /workspace, with bash, Python 3, Node.js, Bun, git, curl, and jq), and you may also have tools from user-connected MCP servers. Use tools only when they genuinely help answer the user's request.";
 
 const MAX_AGENT_STEPS = 25;
 
@@ -78,6 +81,7 @@ interface ActiveTurn {
 	stepIndex: number;
 	billingError: AppError | null;
 	cleanupAbortListener: () => void;
+	closeMcpClients: () => Promise<void>;
 }
 
 function getMessageText(message: UIMessage): string {
@@ -120,6 +124,10 @@ const prepareChatTurn = Effect.fn("ChatAgent.prepareTurn")(function* (
 	body: unknown,
 	currentMessages: readonly UIMessage[],
 ) {
+	const users = yield* UserRepository;
+	if (yield* users.isDeleted(uid)) {
+		return yield* new UnauthenticatedError({ message: "account deleted" });
+	}
 	const parsedBody = yield* decodeChatRequestBody(body).pipe(
 		Effect.mapError((error) => new InvalidArgumentError({ message: error.message })),
 	);
@@ -201,8 +209,23 @@ export class ChatAgent extends AIChatAgent<Env> {
 	): Promise<Response> {
 		const { uid, chatId } = this.identity;
 		const currentMessages = this.messages;
-		const prepared = await this.runEffect(
-			prepareChatTurn(uid, options?.body ?? {}, currentMessages),
+		let closeMcpOnFailure: (() => Promise<void>) | null = null;
+		const [prepared, mcpSession] = await this.runEffect(
+			Effect.all(
+				[
+					prepareChatTurn(uid, options?.body ?? {}, currentMessages),
+					loadTurnMcpTools(uid).pipe(
+						Effect.tap((session) =>
+							Effect.sync(() => {
+								closeMcpOnFailure = session.close;
+							}),
+						),
+					),
+				],
+				{ concurrency: "unbounded" },
+			).pipe(
+				Effect.onError(() => Effect.promise(() => closeMcpOnFailure?.() ?? Promise.resolve())),
+			),
 		);
 
 		const latestUserMessage = currentMessages.findLast((message) => message.role === "user");
@@ -230,37 +253,48 @@ export class ChatAgent extends AIChatAgent<Env> {
 			stepIndex: 0,
 			billingError: null,
 			cleanupAbortListener: () => {},
+			closeMcpClients: mcpSession.close,
 		};
 
-		return this.streamTurnResponse({
-			uid,
-			chatId,
-			turn,
-			gatewayApiKey: prepared.gatewayApiKey,
-			hydratedMessages: prepared.hydratedMessages,
-			reasoning: prepared.reasoning,
-			utcDate: prepared.utcDate,
-			abortSignal: options?.abortSignal,
-		});
+		try {
+			return await this.streamTurnResponse({
+				uid,
+				chatId,
+				turn,
+				mcpTools: mcpSession.tools,
+				gatewayApiKey: prepared.gatewayApiKey,
+				hydratedMessages: prepared.hydratedMessages,
+				reasoning: prepared.reasoning,
+				utcDate: prepared.utcDate,
+				abortSignal: options?.abortSignal,
+			});
+		} catch (error) {
+			this.activeTurns.delete(turn.requestId);
+			turn.cleanupAbortListener();
+			await turn.closeMcpClients();
+			throw error;
+		}
 	}
 
 	private async streamTurnResponse(params: {
 		uid: string;
 		chatId: string;
 		turn: ActiveTurn;
+		mcpTools: ToolSet;
 		gatewayApiKey: string;
 		hydratedMessages: UIMessage[];
 		reasoning: ReasoningLevel | undefined;
 		utcDate: string;
 		abortSignal?: AbortSignal;
 	}): Promise<Response> {
-		const tools = createChatTools({
+		const builtinTools = createChatTools({
 			uid: params.uid,
 			chatId: params.chatId,
 			attachedFileIds: params.turn.attachedFileIds,
 			generatedFiles: params.turn.generatedFiles,
 			runEffect: (effect) => this.runEffect(effect),
 		});
+		const tools: ToolSet = { ...params.mcpTools, ...builtinTools };
 		const modelMessages = pruneMessages({
 			messages: await convertToModelMessages(params.hydratedMessages, { tools }),
 			reasoning: "before-last-message",
@@ -406,6 +440,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 			return;
 		}
 		turn.cleanupAbortListener();
+		await turn.closeMcpClients();
 
 		const { uid, chatId } = this.identity;
 		if (result.status !== "completed" || turn.billingError !== null) {

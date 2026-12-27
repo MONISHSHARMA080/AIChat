@@ -3,28 +3,30 @@ package com.agentic.aichat.ui.chat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -35,16 +37,16 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
@@ -54,16 +56,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.agentic.aichat.data.ai.ModelDto
+import com.agentic.aichat.ui.theme.navIconButtonShapes
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -174,57 +178,51 @@ private fun ModelsScreen(
 	}
 	LaunchedEffect(isSearching) {
 		if (isSearching) {
+			withFrameNanos { }
 			searchFocusRequester.requestFocus()
 		}
 	}
 	SheetScreenColumn(modifier = modifier) {
-		AnimatedContent(
-			targetState = isSearching,
+		Box(
+			modifier = Modifier.fillMaxWidth().height(52.dp),
 			contentAlignment = Alignment.CenterEnd,
-			transitionSpec = {
-				(fadeIn(animationSpec = motion.defaultEffectsSpec()) +
-					expandHorizontally(
-						expandFrom = Alignment.End,
-						animationSpec = motion.defaultSpatialSpec(),
-					)) togetherWith
-					(fadeOut(animationSpec = motion.fastEffectsSpec()) +
-						shrinkHorizontally(
-							shrinkTowards = Alignment.End,
-							animationSpec = motion.fastSpatialSpec(),
-						)) using
-					SizeTransform(clip = false) { _, _ -> motion.defaultSpatialSpec() }
-			},
-			label = "model-search-header",
-		) { searching ->
-			if (searching) {
-				ModelSearchField(
-					searchQuery = searchQuery,
-					onSearchQueryChange = { searchQuery = it },
-					onExitSearch = exitSearch,
-					onSearchAction = { keyboardController?.hide() },
-					focusRequester = searchFocusRequester,
-				)
-			} else {
-				Row(
-					verticalAlignment = Alignment.CenterVertically,
-					modifier = Modifier.fillMaxWidth(),
-				) {
-					Text(
-						text = "Choose model",
-						style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-						color = scheme.onSurface,
-						modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+		) {
+			AnimatedContent(
+				targetState = isSearching,
+				contentAlignment = Alignment.CenterEnd,
+				transitionSpec = {
+					fadeIn(animationSpec = motion.defaultEffectsSpec()) togetherWith
+						fadeOut(animationSpec = motion.fastEffectsSpec()) using
+						null
+				},
+				label = "model-search-header",
+			) { searching ->
+				if (searching) {
+					ModelSearchField(
+						searchQuery = searchQuery,
+						onSearchQueryChange = { searchQuery = it },
+						onExitSearch = exitSearch,
+						onSearchAction = { keyboardController?.hide() },
+						focusRequester = searchFocusRequester,
 					)
-					Surface(
-						shape = CircleShape,
-						color = scheme.surfaceContainerHigh,
-						contentColor = scheme.onSurfaceVariant,
-						modifier = Modifier.size(48.dp),
-						onClick = { isSearching = true },
+				} else {
+					Row(
+						verticalAlignment = Alignment.CenterVertically,
+						modifier = Modifier.fillMaxWidth().height(52.dp),
 					) {
-						Box(
-							contentAlignment = Alignment.Center,
-							modifier = Modifier.size(48.dp),
+						Text(
+							text = "Choose model",
+							style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+							color = scheme.onSurface,
+							modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+						)
+						FilledTonalIconButton(
+							onClick = { isSearching = true },
+							shapes = navIconButtonShapes(),
+							colors = IconButtonDefaults.filledTonalIconButtonColors(
+								containerColor = scheme.surfaceContainerHigh,
+								contentColor = scheme.onSurfaceVariant,
+							),
 						) {
 							Icon(
 								imageVector = Icons.Filled.Search,
@@ -235,64 +233,68 @@ private fun ModelsScreen(
 				}
 			}
 		}
-		if (filteredModels.isEmpty()) {
-			Text(
-				text = "No models found",
-				style = MaterialTheme.typography.bodyMedium,
-				color = scheme.onSurfaceVariant,
-				modifier = Modifier.padding(horizontal = 8.dp, vertical = 16.dp),
-			)
-		} else {
-			val defaultIds = remember(defaultModels) { defaultModels.map { it.id }.toSet() }
-			val otherModels = remember(filteredModels, defaultIds) {
-				filteredModels.filterNot { it.id in defaultIds }
-			}
-			LazyColumn(
-				modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-				verticalArrangement = Arrangement.spacedBy(8.dp),
-			) {
-				if (!isSearching && defaultModels.isNotEmpty()) {
-					item(key = "section-default") {
-						SectionLabel(text = "Default")
-					}
-					items(defaultModels, key = { "default-${it.id}" }) { model ->
-						ModelRow(
-							model = model,
-							selected = model.id == selectedModel.id,
-							onClick = { onModelSelected(model) },
-						)
-					}
-					if (otherModels.isNotEmpty()) {
-						item(key = "section-all") {
-							SectionLabel(text = "All models")
+		Box(
+			modifier = Modifier.fillMaxWidth().weight(1f, fill = false).height(336.dp),
+		) {
+			if (filteredModels.isEmpty()) {
+				Text(
+					text = "No models found",
+					style = MaterialTheme.typography.bodyMedium,
+					color = scheme.onSurfaceVariant,
+					modifier = Modifier.align(Alignment.Center),
+				)
+			} else {
+				val defaultIds = remember(defaultModels) { defaultModels.map { it.id }.toSet() }
+				val otherModels = remember(filteredModels, defaultIds) {
+					filteredModels.filterNot { it.id in defaultIds }
+				}
+				LazyColumn(
+					modifier = Modifier.fillMaxSize(),
+					contentPadding = PaddingValues(bottom = 8.dp),
+					verticalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					if (searchQuery.isBlank() && defaultModels.isNotEmpty()) {
+						item(key = "section-default") {
+							SectionLabel(text = "Default")
 						}
-						items(otherModels, key = { it.id }) { model ->
-							ModelRow(
-								model = model,
-								selected = model.id == selectedModel.id,
-								onClick = { onModelSelected(model) },
-							)
+						modelRows(defaultModels, selectedModel.id, onModelSelected)
+						if (otherModels.isNotEmpty()) {
+							item(key = "section-all") {
+								SectionLabel(text = "All models")
+							}
+							modelRows(otherModels, selectedModel.id, onModelSelected)
 						}
-					}
-				} else {
-					items(filteredModels, key = { it.id }) { model ->
-						ModelRow(
-							model = model,
-							selected = model.id == selectedModel.id,
-							onClick = { onModelSelected(model) },
-						)
+					} else {
+						modelRows(filteredModels, selectedModel.id, onModelSelected)
 					}
 				}
 			}
 		}
-		if (!isSearching && selectedModel.reasoning.isNotEmpty()) {
+		if (selectedModel.reasoning.isNotEmpty()) {
 			Spacer(modifier = Modifier.height(8.dp))
 			SectionLabel(text = "Reasoning")
 			EffortRow(
 				level = selectedLevel,
-				onClick = onOpenEffort,
+				onClick = {
+					keyboardController?.hide()
+					onOpenEffort()
+				},
 			)
 		}
+	}
+}
+
+private fun LazyListScope.modelRows(
+	models: List<ModelDto>,
+	selectedModelId: String,
+	onModelSelected: (ModelDto) -> Unit,
+) {
+	items(models, key = { it.id }) { model ->
+		ModelRow(
+			model = model,
+			selected = model.id == selectedModelId,
+			onClick = { onModelSelected(model) },
+		)
 	}
 }
 
@@ -306,19 +308,47 @@ private fun ModelSearchField(
 	modifier: Modifier = Modifier,
 ) {
 	val scheme = MaterialTheme.colorScheme
-	TextField(
-		value = searchQuery,
-		onValueChange = onSearchQueryChange,
-		placeholder = { Text(text = "Choose model") },
-		leadingIcon = {
+	Surface(
+		shape = CircleShape,
+		color = scheme.surfaceContainerHigh,
+		contentColor = scheme.onSurface,
+		modifier = modifier.fillMaxWidth().height(52.dp),
+	) {
+		Row(
+			verticalAlignment = Alignment.CenterVertically,
+			modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
+		) {
 			IconButton(onClick = onExitSearch) {
 				Icon(
 					imageVector = Icons.AutoMirrored.Filled.ArrowBack,
 					contentDescription = "Back to models",
 				)
 			}
-		},
-		trailingIcon = {
+			BasicTextField(
+				value = searchQuery,
+				onValueChange = onSearchQueryChange,
+				singleLine = true,
+				textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
+				cursorBrush = SolidColor(scheme.primary),
+				keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+				keyboardActions = KeyboardActions(onSearch = { onSearchAction() }),
+				modifier = Modifier
+					.weight(1f)
+					.padding(end = if (searchQuery.isEmpty()) 16.dp else 0.dp)
+					.focusRequester(focusRequester),
+				decorationBox = { innerTextField ->
+					Box(contentAlignment = Alignment.CenterStart) {
+						if (searchQuery.isEmpty()) {
+							Text(
+								text = "Search models",
+								style = MaterialTheme.typography.bodyLarge,
+								color = scheme.onSurfaceVariant,
+							)
+						}
+						innerTextField()
+					}
+				},
+			)
 			if (searchQuery.isNotEmpty()) {
 				IconButton(onClick = { onSearchQueryChange("") }) {
 					Icon(
@@ -327,20 +357,8 @@ private fun ModelSearchField(
 					)
 				}
 			}
-		},
-		singleLine = true,
-		keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-		keyboardActions = KeyboardActions(onSearch = { onSearchAction() }),
-		shape = MaterialTheme.shapes.extraLarge,
-		colors = TextFieldDefaults.colors(
-			focusedContainerColor = scheme.surfaceContainerHigh,
-			unfocusedContainerColor = scheme.surfaceContainerHigh,
-			focusedIndicatorColor = Color.Transparent,
-			unfocusedIndicatorColor = Color.Transparent,
-			cursorColor = scheme.primary,
-		),
-		modifier = modifier.fillMaxWidth().focusRequester(focusRequester),
-	)
+		}
+	}
 }
 
 private fun filterModels(
@@ -449,12 +467,11 @@ private fun EffortRow(
 			verticalAlignment = Alignment.CenterVertically,
 			modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
 		) {
-			Column(modifier = Modifier.weight(1f)) {
-				Text(
-					text = "Reasoning effort",
-					style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-				)
-			}
+			Text(
+				text = "Reasoning effort",
+				style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+				modifier = Modifier.weight(1f),
+			)
 			EffortPill {
 				AnimatedContent(
 					targetState = level,
@@ -467,6 +484,7 @@ private fun EffortRow(
 					)
 				}
 			}
+			Spacer(modifier = Modifier.width(6.dp))
 			EffortPill {
 				Icon(
 					imageVector = Icons.Filled.ChevronRight,
@@ -500,10 +518,10 @@ private fun EffortScreen(
 	onBack: () -> Unit,
 	modifier: Modifier = Modifier,
 ) {
+	BackHandler(onBack = onBack)
 	val scheme = MaterialTheme.colorScheme
 	val motion = MaterialTheme.motionScheme
 	if (levels.isEmpty()) return
-	val selectedIndex = levels.indexOf(selectedLevel).coerceAtLeast(0)
 	SheetScreenColumn(modifier = modifier) {
 		Row(verticalAlignment = Alignment.CenterVertically) {
 			IconButton(onClick = onBack) {
@@ -526,7 +544,7 @@ private fun EffortScreen(
 		) {
 			Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp)) {
 				AnimatedContent(
-					targetState = selectedLevel,
+					targetState = selectedLevel.ifBlank { levels.first() },
 					transitionSpec = {
 						(fadeIn(animationSpec = motion.defaultEffectsSpec()) +
 							scaleIn(
@@ -548,42 +566,45 @@ private fun EffortScreen(
 						color = scheme.primary,
 					)
 				}
-				Spacer(modifier = Modifier.height(16.dp))
-				val sliderState = rememberSliderState(
-					value = selectedIndex.toFloat(),
-					steps = (levels.size - 2).coerceAtLeast(0),
-					trackRange = 0f..(levels.size - 1).toFloat(),
-				)
-				LaunchedEffect(selectedLevel, levels) {
-					sliderState.value = levels.indexOf(selectedLevel).coerceAtLeast(0).toFloat()
-				}
-				Slider(
-					state = sliderState,
-					onValueChange = { raw ->
-						sliderState.value = raw
-						onLevelSelected(levels[raw.roundToInt().coerceIn(levels.indices)])
-					},
-				)
-				Row(
-					horizontalArrangement = Arrangement.SpaceBetween,
-					modifier = Modifier.fillMaxWidth(),
-				) {
-					levels.forEach { level ->
-						Text(
-							text = level,
-							style = MaterialTheme.typography.labelMedium.copy(
-								fontWeight = if (level == selectedLevel) {
-									FontWeight.Bold
+				if (levels.size > 1) {
+					val selectedIndex = levels.indexOf(selectedLevel).coerceAtLeast(0)
+					Spacer(modifier = Modifier.height(16.dp))
+					val sliderState = rememberSliderState(
+						value = selectedIndex.toFloat(),
+						steps = (levels.size - 2).coerceAtLeast(0),
+						trackRange = 0f..(levels.size - 1).toFloat(),
+					)
+					LaunchedEffect(selectedLevel, levels) {
+						sliderState.value = levels.indexOf(selectedLevel).coerceAtLeast(0).toFloat()
+					}
+					Slider(
+						state = sliderState,
+						onValueChange = { raw ->
+							sliderState.value = raw
+							onLevelSelected(levels[raw.roundToInt().coerceIn(levels.indices)])
+						},
+					)
+					Row(
+						horizontalArrangement = Arrangement.SpaceBetween,
+						modifier = Modifier.fillMaxWidth(),
+					) {
+						levels.forEach { level ->
+							Text(
+								text = level,
+								style = MaterialTheme.typography.labelMedium.copy(
+									fontWeight = if (level == selectedLevel) {
+										FontWeight.Bold
+									} else {
+										FontWeight.Normal
+									},
+								),
+								color = if (level == selectedLevel) {
+									scheme.primary
 								} else {
-									FontWeight.Normal
+									scheme.onSurfaceVariant
 								},
-							),
-							color = if (level == selectedLevel) {
-								scheme.primary
-							} else {
-								scheme.onSurfaceVariant
-							},
-						)
+							)
+						}
 					}
 				}
 			}

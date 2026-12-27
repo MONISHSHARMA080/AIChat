@@ -12,6 +12,7 @@ import com.revenuecat.purchases.PurchaseParams
 import com.revenuecat.purchases.Purchases
 import com.revenuecat.purchases.PurchasesError
 import com.revenuecat.purchases.interfaces.GetVirtualCurrenciesCallback
+import com.revenuecat.purchases.interfaces.LogInCallback
 import com.revenuecat.purchases.interfaces.PurchaseCallback
 import com.revenuecat.purchases.interfaces.ReceiveCustomerInfoCallback
 import com.revenuecat.purchases.interfaces.ReceiveOfferingsCallback
@@ -27,10 +28,42 @@ sealed interface BillingError {
 	data class Failed(val message: String) : BillingError
 }
 
+data class RestoreResult(
+	val hasAccess: Boolean,
+	val balance: Int,
+)
+
 @Singleton
 class BillingRepository @Inject constructor(
 	private val api: BackendApi,
 ) {
+	suspend fun ensureLoggedIn(uid: String?): Outcome<Unit, BillingError> {
+		if (uid.isNullOrBlank()) return Outcome.Err(BillingError.Failed("Sign in required"))
+		if (Purchases.sharedInstance.appUserID == uid) return Outcome.Ok(Unit)
+		var lastError = BillingError.Failed("Billing login failed")
+		repeat(2) {
+			val attempt = suspendCancellableCoroutine { continuation ->
+				Purchases.sharedInstance.logIn(uid, object : LogInCallback {
+					override fun onReceived(customerInfo: CustomerInfo, created: Boolean) {
+						if (continuation.isActive) continuation.resume(Outcome.Ok(Unit))
+					}
+
+					override fun onError(error: PurchasesError) {
+						if (continuation.isActive) continuation.resume(Outcome.Err(BillingError.Failed(error.message)))
+					}
+				})
+			}
+			when (attempt) {
+				is Outcome.Ok -> return Outcome.Ok(Unit)
+				is Outcome.Err -> {
+					log("RevenueCat ensureLoggedIn failed: ${attempt.error}")
+					lastError = attempt.error
+				}
+			}
+		}
+		return Outcome.Err(lastError)
+	}
+
 	suspend fun getBalance(): Outcome<Int, BillingError> {
 		val remoteUsage = api.getUsage()
 		if (remoteUsage is Outcome.Ok && remoteUsage.value.synced) {
@@ -89,15 +122,26 @@ class BillingRepository @Inject constructor(
 		})
 	}
 
-	suspend fun restore(): Outcome<CustomerInfo, BillingError> = suspendCancellableCoroutine { continuation ->
-		Purchases.sharedInstance.restorePurchases(object : ReceiveCustomerInfoCallback {
-			override fun onReceived(customerInfo: CustomerInfo) {
-				if (continuation.isActive) continuation.resume(Outcome.Ok(customerInfo))
-			}
+	suspend fun restore(): Outcome<RestoreResult, BillingError> {
+		val infoOutcome = suspendCancellableCoroutine { continuation ->
+			Purchases.sharedInstance.restorePurchases(object : ReceiveCustomerInfoCallback {
+				override fun onReceived(customerInfo: CustomerInfo) {
+					if (continuation.isActive) continuation.resume(Outcome.Ok(customerInfo))
+				}
 
-			override fun onError(error: PurchasesError) {
-				if (continuation.isActive) continuation.resume(Outcome.Err(BillingError.Failed(error.message)))
+				override fun onError(error: PurchasesError) {
+					if (continuation.isActive) continuation.resume(Outcome.Err(BillingError.Failed(error.message)))
+				}
+			})
+		}
+		return when (infoOutcome) {
+			is Outcome.Err -> infoOutcome
+			is Outcome.Ok -> {
+				val balanceOutcome = getBalance()
+				val balance = (balanceOutcome as? Outcome.Ok)?.value ?: 0
+				val hasAccess = infoOutcome.value.entitlements.active.isNotEmpty() || balance > 0
+				Outcome.Ok(RestoreResult(hasAccess = hasAccess, balance = balance))
 			}
-		})
+		}
 	}
 }

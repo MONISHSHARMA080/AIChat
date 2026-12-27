@@ -205,7 +205,12 @@ function createTextFileTool(context: ChatToolContext) {
 						size: generatedFile.size,
 						url: fileUrlForId(generatedFile.id),
 					};
-				}).pipe(Effect.withSpan("ChatTools.createTextFile")),
+				}).pipe(
+					Effect.catchTag("InvalidArgumentError", (error) =>
+						Effect.succeed({ created: false, error: error.message }),
+					),
+					Effect.withSpan("ChatTools.createTextFile"),
+				),
 			),
 	});
 }

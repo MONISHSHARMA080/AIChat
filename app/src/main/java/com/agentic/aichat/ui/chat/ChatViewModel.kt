@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.ai.ModelsRepository
+import com.agentic.aichat.data.analytics.AnalyticsTracker
 import com.agentic.aichat.data.auth.AuthRepository
 import com.agentic.aichat.data.chat.ChatError
 import com.agentic.aichat.data.chat.ChatFileStore
@@ -30,6 +31,7 @@ class ChatViewModel @Inject constructor(
 	private val fileStore: ChatFileStore,
 	private val modelsRepository: ModelsRepository,
 	private val authRepository: AuthRepository,
+	private val analytics: AnalyticsTracker,
 ) : ViewModel() {
 	private val _uiState = MutableStateFlow(ChatUiState())
 	val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -39,6 +41,7 @@ class ChatViewModel @Inject constructor(
 	private var syncMessagesJob: Job? = null
 	private var refreshModelsJob: Job? = null
 	private var previewJob: Job? = null
+	private var nextEventId = 1L
 
 	init {
 		viewModelScope.launch {
@@ -85,7 +88,8 @@ class ChatViewModel @Inject constructor(
 				loadingFiles = emptySet(),
 				failedFiles = emptySet(),
 				filePreview = null,
-				errorMessage = null,
+				errorToast = null,
+				restoredDraft = null,
 				newChatModelId = if (chatId != null) null else it.newChatModelId,
 			)
 		}
@@ -107,11 +111,22 @@ class ChatViewModel @Inject constructor(
 		val trimmedRequest = request.copy(text = request.text.trim())
 		if (trimmedRequest.text.isEmpty() && trimmedRequest.attachments.isEmpty()) return
 		if (!authRepository.isSignedIn) {
-			_uiState.update { it.copy(isSignInVisible = true) }
+			val draftId = nextEventId++
+			_uiState.update {
+				it.copy(
+					pendingTurn = null,
+					restoredDraft = RestoredDraft(draftId, trimmedRequest.text),
+					isSignInVisible = true,
+				)
+			}
 			return
 		}
-		_uiState.update { it.copy(pendingTurn = PendingTurn(trimmedRequest), errorMessage = null) }
+		val wasNewChat = activeChatId.value == null
+		val provider = _uiState.value.models.firstOrNull { it.id == trimmedRequest.modelId }?.provider.orEmpty()
+		analytics.capture("message_sent", buildMessageSentProperties(trimmedRequest, provider, wasNewChat))
+		_uiState.update { it.copy(pendingTurn = PendingTurn(trimmedRequest), errorToast = null) }
 		sendJob = viewModelScope.launch {
+			var replyFileCount = 0
 			chatRepository.sendMessage(
 				chatId = activeChatId.value,
 				text = trimmedRequest.text,
@@ -124,12 +139,24 @@ class ChatViewModel @Inject constructor(
 						state.copy(pendingTurn = state.pendingTurn?.let { it.copy(replyText = it.replyText + event.text) })
 					}
 					is SendMessageEvent.ReplyFile -> {
+						replyFileCount += 1
 						_uiState.update { state ->
 							state.copy(pendingTurn = state.pendingTurn?.let { it.copy(replyFiles = it.replyFiles + event.attachment) })
 						}
 						resolveFile(event.attachment)
 					}
 					is SendMessageEvent.Saved -> {
+						analytics.capture(
+							"message_completed",
+							mapOf(
+								"model_id" to trimmedRequest.modelId,
+								"reply_file_count" to replyFileCount,
+								"is_new_chat" to wasNewChat,
+							),
+						)
+						if (wasNewChat) {
+							analytics.capture("chat_created", mapOf("model_id" to trimmedRequest.modelId))
+						}
 						_uiState.update { state ->
 							state.copy(
 								newChatModelId = null,
@@ -140,26 +167,29 @@ class ChatViewModel @Inject constructor(
 					}
 					is SendMessageEvent.Failed -> {
 						log("send failed: ${event.error}")
-						_uiState.update { it.applySendFailure(event.error) }
+						analytics.capture(
+							"message_failed",
+							mapOf("model_id" to trimmedRequest.modelId, "error_type" to event.error.code),
+						)
+						_uiState.update { it.applySendFailure(trimmedRequest, event.error) { nextEventId++ } }
 					}
 				}
 			}
 		}
 	}
 
-	fun retryFailedMessage() {
-		val currentState = _uiState.value
-		val failedTurn = currentState.pendingTurn?.takeIf { it.isFailed } ?: return
-		val currentModelId = currentState.chat?.modelId
-			?: currentState.newChatModelId
-			?: currentState.defaultModels.firstOrNull()?.id
-			?: currentState.models.firstOrNull()?.id
-			?: failedTurn.request.modelId
-		sendMessage(failedTurn.request.copy(modelId = currentModelId))
+	fun consumeRestoredDraft(id: Long) {
+		_uiState.update { current ->
+			if (current.restoredDraft?.id == id) current.copy(restoredDraft = null) else current
+		}
 	}
 
 	fun selectModel(modelId: String) {
 		val chatId = activeChatId.value
+		analytics.capture(
+			"model_selected",
+			mapOf("model_id" to modelId, "is_new_chat" to (chatId == null)),
+		)
 		_uiState.update { current ->
 			current.copy(
 				newChatModelId = if (chatId == null) modelId else null,
@@ -226,6 +256,7 @@ class ChatViewModel @Inject constructor(
 			resolveFile(attachment, retry = true)
 			return
 		}
+		analytics.capture("file_preview_opened", mapOf("mime_type" to attachment.mimeType))
 		previewJob?.cancel()
 		_uiState.update {
 			it.copy(filePreview = FilePreviewState(attachment = attachment, content = FilePreviewContent.Loading))
@@ -252,8 +283,10 @@ class ChatViewModel @Inject constructor(
 		_uiState.update { it.copy(filePreview = null) }
 	}
 
-	fun dismissError() {
-		_uiState.update { it.copy(errorMessage = null) }
+	fun dismissError(id: Long) {
+		_uiState.update { current ->
+			if (current.errorToast?.id == id) current.copy(errorToast = null) else current
+		}
 	}
 
 	fun dismissNavigationPrompt() {
@@ -261,17 +294,46 @@ class ChatViewModel @Inject constructor(
 	}
 }
 
-private fun ChatUiState.applySendFailure(error: ChatError): ChatUiState {
-	val failedState = copy(pendingTurn = pendingTurn?.copy(isFailed = true))
+private fun buildMessageSentProperties(
+	request: SendRequest,
+	provider: String,
+	isNewChat: Boolean,
+): Map<String, Any> {
+	val charBucket = when {
+		request.text.length < 80 -> "short"
+		request.text.length < 300 -> "medium"
+		else -> "long"
+	}
+	val reasoning = request.reasoning?.ifBlank { null }
+	return buildMap {
+		put("model_id", request.modelId)
+		if (provider.isNotEmpty()) put("provider", provider)
+		put("char_bucket", charBucket)
+		put("has_reasoning", reasoning != null)
+		if (reasoning != null) put("reasoning_level", reasoning)
+		put("is_new_chat", isNewChat)
+		put("source", request.source.analyticsValue)
+	}
+}
+
+private fun ChatUiState.applySendFailure(
+	request: SendRequest,
+	error: ChatError,
+	nextId: () -> Long,
+): ChatUiState {
+	val cleared = copy(
+		pendingTurn = null,
+		restoredDraft = RestoredDraft(nextId(), request.text),
+	)
 	return when (error) {
-		ChatError.OutOfCredits -> failedState.copy(isPaywallVisible = true)
-		ChatError.Unauthorized -> failedState.copy(isSignInVisible = true)
+		ChatError.OutOfCredits -> cleared.copy(isPaywallVisible = true)
+		ChatError.Unauthorized -> cleared.copy(isSignInVisible = true)
 		ChatError.ServiceUnavailable ->
-			failedState.copy(errorMessage = "Couldn't reach the chat service. Please try again.")
+			cleared.copy(errorToast = ChatErrorToast(nextId(), "Couldn't reach the chat service. Please try again."))
 		is ChatError.AttachmentUnreadable ->
-			failedState.copy(errorMessage = "Couldn't read ${error.name}.")
+			cleared.copy(errorToast = ChatErrorToast(nextId(), "Couldn't read ${error.name}."))
 		is ChatError.Rejected ->
-			failedState.copy(errorMessage = error.detail ?: "That request was rejected.")
+			cleared.copy(errorToast = ChatErrorToast(nextId(), error.detail ?: "That request was rejected."))
 	}
 }
 

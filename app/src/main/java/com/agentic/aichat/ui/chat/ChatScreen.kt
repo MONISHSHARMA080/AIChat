@@ -2,22 +2,15 @@ package com.agentic.aichat.ui.chat
 
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,16 +18,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,35 +37,30 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Button
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -78,42 +68,34 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.agentic.aichat.data.ai.ModelDto
 import com.agentic.aichat.data.chat.db.entity.ChatAttachment
 import com.agentic.aichat.data.chat.db.entity.MessageEntity
 import com.agentic.aichat.data.chat.db.entity.MessageRole
 import com.agentic.aichat.data.chat.db.entity.MessageStatus
 import com.agentic.aichat.ui.theme.navIconButtonShapes
-import com.mikepenz.markdown.coil3.Coil3ImageTransformerImpl
-import com.mikepenz.markdown.m3.Markdown
-import com.mikepenz.markdown.m3.markdownColor
-import com.mikepenz.markdown.m3.markdownTypography
-import com.mikepenz.markdown.model.rememberMarkdownState
+import kotlinx.coroutines.delay
 
-private fun statusLabel(status: MessageStatus): String = when (status) {
-	MessageStatus.SENDING -> "Sending"
-	MessageStatus.ERROR -> "Not sent"
-	MessageStatus.DONE -> ""
-}
+private val LIST_SIDE_PADDING = 12.dp
 
 @Composable
 fun ChatScreen(
@@ -145,28 +127,27 @@ fun ChatScreen(
 	ChatScreenContent(
 		state = state,
 		onSendMessage = viewModel::sendMessage,
-		onRetryMessage = viewModel::retryFailedMessage,
 		onRetryModels = viewModel::refreshModels,
 		onSelectModel = viewModel::selectModel,
 		onClearError = viewModel::dismissError,
 		onFileClick = viewModel::onFileClick,
-		onDismissFilePreview = viewModel::dismissFilePreview,
 		modifier = modifier,
+		onConsumeRestoredDraft = viewModel::consumeRestoredDraft,
+		onDismissFilePreview = viewModel::dismissFilePreview,
 		onOpenChatList = onOpenChatList,
 	)
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ChatScreenContent(
 	state: ChatUiState,
 	onSendMessage: (SendRequest) -> Unit,
-	onRetryMessage: () -> Unit,
 	onRetryModels: () -> Unit,
 	onSelectModel: (String) -> Unit,
-	onClearError: () -> Unit,
+	onClearError: (Long) -> Unit,
 	onFileClick: (ChatAttachment) -> Unit,
 	modifier: Modifier = Modifier,
+	onConsumeRestoredDraft: (Long) -> Unit = {},
 	onDismissFilePreview: () -> Unit = {},
 	onOpenChatList: () -> Unit = {},
 ) {
@@ -174,8 +155,8 @@ internal fun ChatScreenContent(
 	val models = state.models
 	val messages = state.messages
 	val pendingTurn = state.pendingTurn
-	var draft by remember { mutableStateOf("") }
-	var stagedImage by remember { mutableStateOf(false) }
+	val hasConversation = messages.isNotEmpty() || pendingTurn != null
+	var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
 	var sentCount by rememberSaveable { mutableIntStateOf(0) }
 	val effectiveModelId = state.chat?.modelId ?: state.newChatModelId ?: state.defaultModels.firstOrNull()?.id ?: models.firstOrNull()?.id
 	val selectedModel = models.firstOrNull { it.id == effectiveModelId } ?: models.firstOrNull()
@@ -189,64 +170,92 @@ internal fun ChatScreenContent(
 	} else {
 		""
 	}
-	val safeReasoning = safeLevel
 	var showModelSheet by remember { mutableStateOf(false) }
 	val listState = rememberLazyListState()
 	val context = LocalContext.current
 	val density = LocalDensity.current
 	val haptic = LocalHapticFeedback.current
-	var flights by remember { mutableStateOf<List<SendFlight>>(emptyList()) }
-	val flightIds = flights.map { it.id }.toSet()
-	val flightTargets = remember { mutableStateMapOf<String, Rect>() }
+	var activeFlight by remember { mutableStateOf<SendFlight?>(null) }
+	var flightTarget by remember { mutableStateOf<Rect?>(null) }
 	var containerOrigin by remember { mutableStateOf(Offset.Zero) }
-	var containerSize by remember { mutableStateOf(IntSize.Zero) }
+	var bottomBarHeightPx by remember { mutableIntStateOf(0) }
 	val composerBounds = remember { ComposerBounds() }
-	var seenAssistantIds by remember(messages) {
-		mutableStateOf(messages.filter { it.role == MessageRole.ASSISTANT }.map { it.id }.toSet())
-	}
-	var sendRevealBottomPx by remember { mutableFloatStateOf(0f) }
-	var composerHeightPx by remember { mutableFloatStateOf(0f) }
+	val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 	val imeBottomPx = WindowInsets.ime.getBottom(density)
 	val navigationBottomPx = WindowInsets.navigationBars.getBottom(density)
 	val bottomInsetPx = maxOf(imeBottomPx, navigationBottomPx)
 	val bottomInsets = WindowInsets.ime.union(WindowInsets.navigationBars)
-	LaunchedEffect(imeBottomPx) {
-		if (imeBottomPx == 0) sendRevealBottomPx = 0f
+	val activeTitle = state.chat?.title?.takeIf {
+		hasConversation && it.isNotBlank() && !it.equals("New chat", ignoreCase = true)
 	}
-	LaunchedEffect(messages.size) {
-		if (messages.isNotEmpty()) listState.animateScrollToItem(0)
+	val isNearLatest by remember { derivedStateOf { listState.firstVisibleItemIndex <= 1 } }
+	val showTitle = activeTitle != null && isNearLatest
+	val currentOnClearError by rememberUpdatedState(onClearError)
+	val currentOnConsumeRestoredDraft by rememberUpdatedState(onConsumeRestoredDraft)
+	LaunchedEffect(state.restoredDraft?.id, state.isPaywallVisible, state.isSignInVisible) {
+		if (state.isPaywallVisible || state.isSignInVisible) return@LaunchedEffect
+		val restored = state.restoredDraft ?: return@LaunchedEffect
+		val restoredText = if (draft.text.isBlank()) restored.text else "${restored.text}\n${draft.text}"
+		draft = TextFieldValue(text = restoredText, selection = TextRange(restoredText.length))
+		activeFlight = null
+		flightTarget = null
+		currentOnConsumeRestoredDraft(restored.id)
 	}
-	Scaffold(
-		modifier = modifier.fillMaxSize(),
-		containerColor = scheme.surface,
-		contentWindowInsets = WindowInsets.systemBars.exclude(WindowInsets.navigationBars),
-		topBar = {
-			CenterAlignedTopAppBar(
-				title = {
-					Text(text = state.chat?.title ?: "New chat", style = MaterialTheme.typography.titleMedium)
-				},
-				navigationIcon = {
-					IconButton(
-						onClick = onOpenChatList,
-						shapes = navIconButtonShapes(),
-					) {
-						Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Chat list")
-					}
-				},
+	LaunchedEffect(state.errorToast?.id) {
+		val toast = state.errorToast ?: return@LaunchedEffect
+		delay(4_500)
+		currentOnClearError(toast.id)
+	}
+	val hasStreamingReply = pendingTurn != null && (pendingTurn.replyText.isNotEmpty() || pendingTurn.replyFiles.isNotEmpty())
+	LaunchedEffect(messages.size, pendingTurn?.request?.localKey, hasStreamingReply) {
+		if (messages.isNotEmpty() || pendingTurn != null) listState.animateScrollToItem(0)
+	}
+	val bottomClearance = maxOf(
+		with(density) { bottomBarHeightPx.toDp() } + 16.dp,
+		132.dp + with(density) { bottomInsetPx.toDp() },
+	)
+	val display = remember(messages) { messages.filter { it.role != MessageRole.SYSTEM }.reversed() }
+	val submitMessage: (String, SendSource) -> Unit = { rawText, source ->
+		val model = selectedModel
+		val text = rawText.trim()
+		if (!state.isSending && model != null && text.isNotEmpty()) {
+			val id = "pending-$sentCount"
+			sentCount += 1
+			haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+			val durationScale = Settings.Global.getFloat(
+				context.contentResolver,
+				Settings.Global.ANIMATOR_DURATION_SCALE,
+				1f,
 			)
-		},
-	) { padding ->
+			val originPadX = with(density) { 6.dp.toPx() }
+			val originPadY = with(density) { 6.dp.toPx() }
+			val origin = composerBounds.textField?.let {
+				Rect(
+					left = it.left - originPadX,
+					top = it.top - originPadY,
+					right = it.right + originPadX,
+					bottom = it.bottom + originPadY,
+				)
+			} ?: composerBounds.composer
+			if (durationScale > 0f && origin != null) {
+				flightTarget = null
+				activeFlight = SendFlight(id = id, text = text, origin = origin)
+			}
+			onSendMessage(SendRequest(id, text, model.id, safeLevel, source = source))
+			if (source == SendSource.COMPOSER) {
+				draft = TextFieldValue("")
+			}
+		}
+	}
+	Surface(
+		color = scheme.surface,
+		modifier = modifier.fillMaxSize(),
+	) {
 		Box(
 			modifier = Modifier
 				.fillMaxSize()
-				.padding(padding)
-				.consumeWindowInsets(padding)
-				.onGloballyPositioned {
-					containerOrigin = it.positionInRoot()
-					containerSize = it.size
-				},
+				.onGloballyPositioned { containerOrigin = it.positionInRoot() },
 		) {
-			val display = messages.filter { it.role != MessageRole.SYSTEM }.reversed()
 			CompositionLocalProvider(LocalOverscrollFactory provides null) {
 				LazyColumn(
 					state = listState,
@@ -254,32 +263,31 @@ internal fun ChatScreenContent(
 					contentPadding = PaddingValues(
 						start = LIST_SIDE_PADDING,
 						end = LIST_SIDE_PADDING,
-						top = 8.dp,
-						bottom = with(density) {
-							val composerDp = if (composerHeightPx > 0f) composerHeightPx.toDp() else 84.dp
-							composerDp + 8.dp + sendRevealBottomPx.toDp() + 32.dp + bottomInsetPx.toDp()
-						},
+						top = statusBarTop + 76.dp,
+						bottom = bottomClearance,
 					),
 					verticalArrangement = Arrangement.spacedBy(2.dp),
-					userScrollEnabled = flights.isEmpty(),
+					userScrollEnabled = activeFlight == null,
 					modifier = Modifier.fillMaxSize(),
 				) {
 					pendingTurn?.let { turn ->
-						if ((turn.replyText.isNotEmpty() || turn.replyFiles.isNotEmpty()) && !turn.isFailed) {
+						if (turn.replyText.isNotEmpty() || turn.replyFiles.isNotEmpty()) {
 							item(key = "streaming-${turn.request.localKey}") {
-								Column {
-									if (turn.replyText.isNotEmpty()) MarkdownBubble(markdown = turn.replyText)
-									for (attachment in turn.replyFiles) {
-										GeneratedFile(
-											attachment = attachment,
-											shape = assistantBubbleShape,
-											fileUris = state.fileUris,
-											loadingFiles = state.loadingFiles,
-											failedFiles = state.failedFiles,
-											onFileClick = onFileClick,
-										)
-									}
-								}
+								AssistantMessage(
+									message = MessageEntity(
+										id = "streaming-${turn.request.localKey}",
+										chatId = state.chat?.id.orEmpty(),
+										role = MessageRole.ASSISTANT,
+										content = turn.replyText,
+										createdAt = 0L,
+										status = MessageStatus.SENDING,
+										attachments = turn.replyFiles,
+									),
+									fileUris = state.fileUris,
+									loadingFiles = state.loadingFiles,
+									failedFiles = state.failedFiles,
+									onFileClick = onFileClick,
+								)
 							}
 						}
 						item(key = turn.request.localKey) {
@@ -290,15 +298,12 @@ internal fun ChatScreenContent(
 									role = MessageRole.USER,
 									content = turn.request.text,
 									createdAt = 0L,
-									status = if (turn.isFailed) MessageStatus.ERROR else MessageStatus.SENDING,
+									status = MessageStatus.SENDING,
 									attachments = turn.request.attachments,
 								),
-								isHiddenForFlight = turn.request.localKey in flightIds,
-								onRetry = if (turn.isFailed) onRetryMessage else null,
+								isHiddenForFlight = activeFlight?.id == turn.request.localKey,
 								onBubbleBoundsInRoot = { rect ->
-									if (flightTargets[turn.request.localKey] != rect) {
-										flightTargets[turn.request.localKey] = rect
-									}
+									if (flightTarget != rect) flightTarget = rect
 								},
 								modifier = Modifier.animateItem(
 									fadeInSpec = null,
@@ -319,14 +324,6 @@ internal fun ChatScreenContent(
 							loadingFiles = state.loadingFiles,
 							failedFiles = state.failedFiles,
 							onFileClick = onFileClick,
-							isHiddenForFlight = message.id in flightIds,
-							isNewAssistant = message.role == MessageRole.ASSISTANT && message.id !in seenAssistantIds,
-							onAssistantSeen = { seenAssistantIds += message.id },
-							onBubbleBoundsInRoot = { rect ->
-								if (flightTargets[message.id] != rect) {
-									flightTargets[message.id] = rect
-								}
-							},
 							modifier = Modifier.animateItem(
 								fadeInSpec = null,
 								fadeOutSpec = null,
@@ -340,6 +337,15 @@ internal fun ChatScreenContent(
 					}
 				}
 			}
+			EmptyChatWelcome(
+				visible = !hasConversation,
+				selectedModelName = selectedModel?.name,
+				showStarterPrompts = imeBottomPx == 0,
+				onStarterPromptClick = { prompt -> submitMessage(prompt, SendSource.STARTER_PROMPT) },
+				modifier = Modifier
+					.align(Alignment.Center)
+					.padding(top = statusBarTop + 56.dp, bottom = bottomClearance),
+			)
 			if (selectedModel != null || models.isEmpty()) {
 				Box(
 					modifier = Modifier
@@ -357,96 +363,56 @@ internal fun ChatScreenContent(
 						),
 				)
 			}
-			if (selectedModel != null) {
-				ChatComposer(
-					draft = draft,
-					onDraftChange = { draft = it },
-					selectedModel = selectedModel,
-					effortLabel = if (supportsReasoning && safeLevel.isNotEmpty()) safeLevel else "",
-					onModelClick = { showModelSheet = true },
-					stagedImage = stagedImage,
-					onStageImage = { stagedImage = true },
-					onClearImage = { stagedImage = false },
-					onTextFieldBoundsInRoot = { composerBounds.textField = it },
-					onSend = {
-						if (state.isSending) return@ChatComposer
-						val text = draft.trim()
-						if (text.isEmpty()) return@ChatComposer
-						val id = "pending-$sentCount"
-						sentCount += 1
-						val hasImage = stagedImage
-						sendRevealBottomPx = imeBottomPx.toFloat()
-						haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-						val durationScale = Settings.Global.getFloat(
-							context.contentResolver,
-							Settings.Global.ANIMATOR_DURATION_SCALE,
-							1f,
-						)
-						val padX = with(density) { 16.dp.toPx() }
-						val padY = with(density) { 12.dp.toPx() }
-						val textRect = composerBounds.textField?.let {
-							Rect(it.left - padX, it.top - padY, it.right + padX, it.bottom + padY)
-						}
-						val origin = if (hasImage || text.isBlank()) {
-							composerBounds.composer
-						} else {
-							textRect ?: composerBounds.composer
-						}
-						val sidePx = with(density) { LIST_SIDE_PADDING.toPx() }
-						val maxWidthPx = 0.85f * (containerSize.width - 2f * sidePx)
-						if (durationScale > 0f && origin != null && maxWidthPx > 0f) {
-							flights = flights + SendFlight(
-								id = id,
-								text = text,
-								withImage = hasImage,
-								origin = origin,
-								maxWidthPx = maxWidthPx,
-							)
-						}
-						onSendMessage(SendRequest(id, text, selectedModel.id, safeReasoning))
-						draft = ""
-						stagedImage = false
-					},
-					modifier = Modifier
-						.align(Alignment.BottomCenter)
-						.padding(start = 12.dp, end = 12.dp, bottom = 0.dp)
-						.windowInsetsPadding(bottomInsets)
-						.onGloballyPositioned {
-							composerBounds.composer = it.rectInRoot()
-							val contentHeightPx = (it.size.height - bottomInsetPx).coerceAtLeast(0).toFloat()
-							if (contentHeightPx != composerHeightPx) composerHeightPx = contentHeightPx
-						},
-				)
-			} else if (models.isEmpty()) {
-				ModelsStatePanel(
-					state = state,
-					onRetry = onRetryModels,
-					modifier = Modifier
-						.align(Alignment.BottomCenter)
-						.padding(start = 12.dp, end = 12.dp, bottom = 0.dp)
-						.windowInsetsPadding(bottomInsets),
-				)
-			}
-			if (state.errorMessage != null) {
-				SendErrorBanner(
-					text = state.errorMessage,
-					canRetry = pendingTurn?.isFailed == true,
-					onRetry = onRetryMessage,
+			Column(
+				verticalArrangement = Arrangement.spacedBy(8.dp),
+				modifier = Modifier
+					.align(Alignment.BottomCenter)
+					.fillMaxWidth()
+					.onSizeChanged { bottomBarHeightPx = it.height }
+					.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+					.windowInsetsPadding(bottomInsets),
+			) {
+				ErrorToast(
+					error = state.errorToast,
 					onDismiss = onClearError,
-					modifier = Modifier
-						.align(Alignment.TopCenter)
-						.padding(start = 12.dp, end = 12.dp, top = 8.dp),
 				)
+				if (selectedModel != null) {
+					ChatComposer(
+						draft = draft,
+						onDraftChange = { draft = it },
+						selectedModel = selectedModel,
+						effortLabel = if (supportsReasoning && safeLevel.isNotEmpty()) safeLevel else "",
+						onModelClick = { showModelSheet = true },
+						isFlightActive = activeFlight != null,
+						onTextFieldBoundsInRoot = { composerBounds.textField = it },
+						onSend = { submitMessage(draft.text, SendSource.COMPOSER) },
+						modifier = Modifier.onGloballyPositioned { composerBounds.composer = it.rectInRoot() },
+					)
+				} else if (models.isEmpty()) {
+					ModelsStatePanel(
+						state = state,
+						onRetry = onRetryModels,
+					)
+				}
 			}
-			flights.forEach { flight ->
+			ChatTopBar(
+				hasConversation = hasConversation,
+				title = activeTitle,
+				showTitle = showTitle,
+				onOpenChatList = onOpenChatList,
+				modifier = Modifier.align(Alignment.TopCenter),
+			)
+			activeFlight?.let { flight ->
 				key(flight.id) {
 					SendFlightGhost(
 						flight = flight,
-						liveTarget = { flightTargets[flight.id] },
+						liveTarget = { flightTarget },
 						containerOrigin = { containerOrigin },
 						onLanded = {
-							flights = flights.filterNot { it.id == flight.id }
-							flightTargets.remove(flight.id)
+							if (activeFlight?.id == flight.id) {
+								activeFlight = null
+								flightTarget = null
+							}
 						},
 					)
 				}
@@ -475,10 +441,258 @@ internal fun ChatScreenContent(
 	}
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun RetryButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
-	Button(onClick = onClick, modifier = modifier) {
-		Text(text = "Retry")
+private fun ChatTopBar(
+	hasConversation: Boolean,
+	title: String?,
+	showTitle: Boolean,
+	onOpenChatList: () -> Unit,
+	modifier: Modifier = Modifier,
+) {
+	val scheme = MaterialTheme.colorScheme
+	val motion = MaterialTheme.motionScheme
+	var lastTitle by remember { mutableStateOf("") }
+	LaunchedEffect(title) {
+		if (title != null) lastTitle = title
+	}
+	Box(
+		modifier = modifier
+			.fillMaxWidth()
+			.then(
+				if (hasConversation) {
+					Modifier.background(
+						Brush.verticalGradient(
+							listOf(
+								scheme.surface.copy(alpha = 0.94f),
+								scheme.surface.copy(alpha = 0.65f),
+								Color.Transparent,
+							),
+						),
+					)
+				} else {
+					Modifier
+				},
+			)
+			.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+			.height(68.dp)
+			.padding(horizontal = 12.dp),
+	) {
+		FilledTonalIconButton(
+			onClick = onOpenChatList,
+			shapes = navIconButtonShapes(),
+			colors = IconButtonDefaults.filledTonalIconButtonColors(
+				containerColor = scheme.surfaceContainerHigh.copy(alpha = 0.92f),
+				contentColor = scheme.onSurface,
+			),
+			modifier = Modifier.align(Alignment.CenterStart),
+		) {
+			Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Chat list")
+		}
+		AnimatedVisibility(
+			visible = showTitle,
+			enter = fadeIn(motion.defaultEffectsSpec()),
+			exit = fadeOut(motion.fastEffectsSpec()),
+			modifier = Modifier
+				.align(Alignment.Center)
+				.padding(horizontal = 64.dp),
+		) {
+			Surface(
+				shape = CircleShape,
+				color = scheme.surfaceContainerHigh.copy(alpha = 0.88f),
+			) {
+				Text(
+					text = title ?: lastTitle,
+					style = MaterialTheme.typography.titleSmall,
+					color = scheme.onSurfaceVariant,
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+					modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+				)
+			}
+		}
+	}
+}
+
+private data class StarterPrompt(
+	val label: String,
+	val prompt: String,
+)
+
+private val STARTER_PROMPTS = listOf(
+	StarterPrompt(
+		label = "Compare top AI models",
+		prompt = "Compare how Claude, GPT, and Gemini each approach a complex coding problem.",
+	),
+	StarterPrompt(
+		label = "Draft a launch announcement",
+		prompt = "Write a crisp, engaging product launch announcement I can customize.",
+	),
+	StarterPrompt(
+		label = "Create a markdown checklist",
+		prompt = "Create a clean markdown launch checklist file for a new mobile app.",
+	),
+)
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun EmptyChatWelcome(
+	visible: Boolean,
+	selectedModelName: String?,
+	showStarterPrompts: Boolean,
+	onStarterPromptClick: (String) -> Unit,
+	modifier: Modifier = Modifier,
+) {
+	val scheme = MaterialTheme.colorScheme
+	val motion = MaterialTheme.motionScheme
+	AnimatedVisibility(
+		visible = visible,
+		enter = fadeIn(motion.defaultEffectsSpec()),
+		exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(
+			targetScale = 0.94f,
+			animationSpec = motion.fastSpatialSpec(),
+		),
+		modifier = modifier,
+	) {
+		Column(
+			horizontalAlignment = Alignment.CenterHorizontally,
+			modifier = Modifier.padding(horizontal = 24.dp),
+		) {
+			Surface(
+				shape = RoundedCornerShape(22.dp),
+				color = scheme.primaryContainer,
+				modifier = Modifier.size(56.dp),
+			) {
+				Box(contentAlignment = Alignment.Center) {
+					Icon(
+						imageVector = Icons.Rounded.AutoAwesome,
+						contentDescription = null,
+						tint = scheme.onPrimaryContainer,
+						modifier = Modifier.size(28.dp),
+					)
+				}
+			}
+			Spacer(modifier = Modifier.height(16.dp))
+			Text(
+				text = "What can I help with?",
+				style = MaterialTheme.typography.headlineSmall,
+				fontWeight = FontWeight.Bold,
+				color = scheme.onSurface,
+				textAlign = TextAlign.Center,
+			)
+			if (!selectedModelName.isNullOrBlank()) {
+				Spacer(modifier = Modifier.height(6.dp))
+				Text(
+					text = selectedModelName,
+					style = MaterialTheme.typography.bodyMedium,
+					color = scheme.onSurfaceVariant,
+					textAlign = TextAlign.Center,
+				)
+				if (showStarterPrompts) {
+					Spacer(modifier = Modifier.height(24.dp))
+					Column(
+						verticalArrangement = Arrangement.spacedBy(3.dp),
+						modifier = Modifier.fillMaxWidth(),
+					) {
+						STARTER_PROMPTS.forEachIndexed { index, item ->
+							Surface(
+								shape = ListItemDefaults.segmentedShapes(
+									index = index,
+									count = STARTER_PROMPTS.size,
+								).shape,
+								color = scheme.surfaceContainer,
+								contentColor = scheme.onSurface,
+								onClick = { onStarterPromptClick(item.prompt) },
+								modifier = Modifier.fillMaxWidth(),
+							) {
+								Row(
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.spacedBy(12.dp),
+									modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+								) {
+									Text(
+										text = item.label,
+										style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
+										modifier = Modifier.weight(1f),
+									)
+									Icon(
+										imageVector = Icons.Rounded.ArrowUpward,
+										contentDescription = null,
+										tint = scheme.onSurfaceVariant,
+										modifier = Modifier.size(18.dp),
+									)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ErrorToast(
+	error: ChatErrorToast?,
+	onDismiss: (Long) -> Unit,
+	modifier: Modifier = Modifier,
+) {
+	val scheme = MaterialTheme.colorScheme
+	val motion = MaterialTheme.motionScheme
+	var lastMessage by remember { mutableStateOf("") }
+	LaunchedEffect(error?.id) {
+		if (error != null) {
+			lastMessage = error.message
+		}
+	}
+	AnimatedVisibility(
+		visible = error != null,
+		enter = slideInVertically(
+			initialOffsetY = { it / 5 },
+			animationSpec = motion.fastSpatialSpec(),
+		) + fadeIn(motion.defaultEffectsSpec()),
+		exit = slideOutVertically(
+			targetOffsetY = { it / 5 },
+			animationSpec = motion.fastSpatialSpec(),
+		) + fadeOut(motion.fastEffectsSpec()),
+		modifier = modifier.fillMaxWidth(),
+	) {
+		Surface(
+			shape = RoundedCornerShape(20.dp),
+			color = scheme.errorContainer,
+			contentColor = scheme.onErrorContainer,
+			tonalElevation = 4.dp,
+			shadowElevation = 4.dp,
+		) {
+			Row(
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.spacedBy(10.dp),
+				modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+			) {
+				Icon(
+					imageVector = Icons.Rounded.ErrorOutline,
+					contentDescription = null,
+					modifier = Modifier.size(20.dp),
+				)
+				Text(
+					text = error?.message ?: lastMessage,
+					style = MaterialTheme.typography.bodyMedium,
+					modifier = Modifier.weight(1f),
+				)
+				IconButton(
+					onClick = { error?.let { onDismiss(it.id) } },
+				) {
+					Icon(
+						imageVector = Icons.Filled.Close,
+						contentDescription = "Dismiss",
+						modifier = Modifier.size(18.dp),
+					)
+				}
+			}
+		}
 	}
 }
 
@@ -498,475 +712,18 @@ private fun ModelsStatePanel(
 			horizontalAlignment = Alignment.CenterHorizontally,
 			modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
 		) {
-			when {
-				state.isLoadingModels -> {
-					CircularProgressIndicator()
-					Spacer(modifier = Modifier.height(8.dp))
-					Text(text = "Loading models", style = MaterialTheme.typography.bodyMedium)
-				}
-				else -> {
-					val messageText = state.modelsErrorMessage ?: "No models available"
-					Text(text = messageText, style = MaterialTheme.typography.bodyMedium)
-					Spacer(modifier = Modifier.height(8.dp))
-					RetryButton(onClick = onRetry)
-				}
-			}
-		}
-	}
-}
-
-private val LIST_SIDE_PADDING = 12.dp
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun MessageRow(
-	message: MessageEntity,
-	modifier: Modifier = Modifier,
-	fileUris: Map<String, String> = emptyMap(),
-	loadingFiles: Set<String> = emptySet(),
-	failedFiles: Set<String> = emptySet(),
-	onFileClick: (ChatAttachment) -> Unit = {},
-	withImage: Boolean = false,
-	isHiddenForFlight: Boolean = false,
-	isNewAssistant: Boolean = false,
-	onAssistantSeen: () -> Unit = {},
-	onRetry: (() -> Unit)? = null,
-	onBubbleBoundsInRoot: (Rect) -> Unit = {},
-) {
-	when (message.role) {
-		MessageRole.USER -> UserMessage(
-			message = message,
-			withImage = withImage,
-			hidden = isHiddenForFlight,
-			onRetry = onRetry,
-			onBoundsInRoot = onBubbleBoundsInRoot,
-			modifier = modifier,
-		)
-		MessageRole.ASSISTANT -> {
-			var visible by remember(message.id) { mutableStateOf(!isNewAssistant) }
-			val currentOnAssistantSeen by rememberUpdatedState(onAssistantSeen)
-			LaunchedEffect(message.id) {
-				if (isNewAssistant) {
-					visible = true
-					currentOnAssistantSeen()
-				}
-			}
-			AnimatedVisibility(
-				visible = visible,
-				modifier = modifier,
-				enter = slideInHorizontally(
-					animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-					initialOffsetX = { -it / 2 },
-				) + fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
-			) {
-				AssistantMessage(
-					message = message,
-					fileUris = fileUris,
-					loadingFiles = loadingFiles,
-					failedFiles = failedFiles,
-					onFileClick = onFileClick,
-				)
-			}
-		}
-		MessageRole.SYSTEM -> {}
-	}
-}
-
-private val userBubbleShape = RoundedCornerShape(
-	topStart = 24.dp, topEnd = 24.dp, bottomStart = 24.dp, bottomEnd = 8.dp,
-)
-private val assistantBubbleShape = RoundedCornerShape(
-	topStart = 24.dp, topEnd = 24.dp, bottomStart = 8.dp, bottomEnd = 24.dp,
-)
-
-@Composable
-private fun UserMessage(
-	message: MessageEntity,
-	withImage: Boolean,
-	modifier: Modifier = Modifier,
-	hidden: Boolean = false,
-	onRetry: (() -> Unit)? = null,
-	onBoundsInRoot: (Rect) -> Unit = {},
-) {
-	val scheme = MaterialTheme.colorScheme
-	Row(
-		modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
-		horizontalArrangement = Arrangement.End,
-	) {
-		Spacer(modifier = Modifier.weight(0.15f))
-		Column(
-			horizontalAlignment = Alignment.End,
-			modifier = Modifier
-				.weight(0.85f, fill = false)
-				.graphicsLayer { alpha = if (hidden) 0f else 1f }
-				.onGloballyPositioned { if (hidden) onBoundsInRoot(it.rectInRoot()) },
-		) {
-			if (withImage) {
-				ImagePlaceholder(modifier = Modifier.fillMaxWidth().height(260.dp))
-				Spacer(modifier = Modifier.height(6.dp))
-			}
-			if (message.content.isNotBlank()) {
-				Surface(
-					shape = userBubbleShape,
-					color = scheme.primaryContainer,
-					contentColor = scheme.onPrimaryContainer,
-				) {
-					Text(
-						text = message.content,
-						style = MaterialTheme.typography.bodyLarge,
-						modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-					)
-				}
-			}
-			val label = statusLabel(message.status)
-			if (label.isNotEmpty()) {
-				Text(
-					text = label,
-					style = MaterialTheme.typography.labelSmall,
-					color = scheme.onSurfaceVariant,
-					modifier = Modifier.padding(top = 4.dp, end = 4.dp),
-				)
-			}
-			if (onRetry != null) {
-				RetryButton(onClick = onRetry, modifier = Modifier.padding(top = 4.dp))
-			}
-		}
-	}
-}
-
-@Composable
-private fun AssistantMessage(
-	message: MessageEntity,
-	fileUris: Map<String, String>,
-	loadingFiles: Set<String>,
-	failedFiles: Set<String>,
-	onFileClick: (ChatAttachment) -> Unit,
-) {
-	if (message.content.isBlank() && message.attachments.isEmpty()) return
-	Column(horizontalAlignment = Alignment.Start) {
-		if (message.content.isNotBlank()) MarkdownBubble(markdown = message.content)
-		for (attachment in message.attachments) {
-			GeneratedFile(
-				attachment = attachment,
-				shape = assistantBubbleShape,
-				fileUris = fileUris,
-				loadingFiles = loadingFiles,
-				failedFiles = failedFiles,
-				onFileClick = onFileClick,
-			)
-		}
-	}
-}
-
-@Composable
-private fun MarkdownBubble(markdown: String, modifier: Modifier = Modifier) {
-	if (markdown.isBlank()) return
-	val scheme = MaterialTheme.colorScheme
-	val markdownState = rememberMarkdownState(markdown, retainState = true)
-	Row(
-		modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
-		horizontalArrangement = Arrangement.Start,
-	) {
-		Column(
-			horizontalAlignment = Alignment.Start,
-			modifier = Modifier.fillMaxWidth(0.85f),
-		) {
-			Surface(
-				shape = assistantBubbleShape,
-				color = scheme.secondaryContainer,
-				contentColor = scheme.onSecondaryContainer,
-			) {
-				Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-					Markdown(
-						markdownState = markdownState,
-						colors = markdownColor(text = scheme.onSecondaryContainer),
-						typography = markdownTypography(text = MaterialTheme.typography.bodyLarge),
-						imageTransformer = Coil3ImageTransformerImpl,
-						modifier = Modifier.fillMaxWidth(),
-					)
-				}
-			}
-		}
-	}
-}
-
-@Composable
-private fun SendErrorBanner(
-	text: String,
-	canRetry: Boolean,
-	onRetry: () -> Unit,
-	onDismiss: () -> Unit,
-	modifier: Modifier = Modifier,
-) {
-	Surface(
-		shape = RoundedCornerShape(16.dp),
-		color = MaterialTheme.colorScheme.errorContainer,
-		contentColor = MaterialTheme.colorScheme.onErrorContainer,
-		modifier = modifier.fillMaxWidth(),
-	) {
-		Row(
-			verticalAlignment = Alignment.CenterVertically,
-			modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-		) {
-			Text(
-				text = text,
-				style = MaterialTheme.typography.bodyMedium,
-				modifier = Modifier.weight(1f),
-			)
-			if (canRetry) {
-				TextButton(onClick = onRetry) {
+			if (state.isLoadingModels) {
+				CircularProgressIndicator()
+				Spacer(modifier = Modifier.height(8.dp))
+				Text(text = "Loading models", style = MaterialTheme.typography.bodyMedium)
+			} else {
+				val messageText = state.modelsErrorMessage ?: "No models available"
+				Text(text = messageText, style = MaterialTheme.typography.bodyMedium)
+				Spacer(modifier = Modifier.height(8.dp))
+				Button(onClick = onRetry) {
 					Text(text = "Retry")
 				}
 			}
-			IconButton(onClick = onDismiss) {
-				Icon(Icons.Filled.Close, contentDescription = "Dismiss")
-			}
-		}
-	}
-}
-
-@Composable
-internal fun ImagePlaceholder(modifier: Modifier = Modifier) {
-	val scheme = MaterialTheme.colorScheme
-	Box(
-		contentAlignment = Alignment.Center,
-		modifier = modifier
-			.clip(RoundedCornerShape(20.dp))
-			.background(
-				Brush.linearGradient(
-					listOf(
-						scheme.primaryContainer,
-						scheme.tertiaryContainer,
-						scheme.secondaryContainer,
-					),
-				),
-			),
-	) {
-		Icon(
-			imageVector = Icons.Filled.Image,
-			contentDescription = null,
-			tint = scheme.onPrimaryContainer,
-			modifier = Modifier.size(40.dp),
-		)
-	}
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun ChatComposer(
-	draft: String,
-	onDraftChange: (String) -> Unit,
-	selectedModel: ModelDto,
-	effortLabel: String,
-	onModelClick: () -> Unit,
-	stagedImage: Boolean,
-	onStageImage: () -> Unit,
-	onClearImage: () -> Unit,
-	onSend: () -> Unit,
-	modifier: Modifier = Modifier,
-	onTextFieldBoundsInRoot: (Rect) -> Unit = {},
-) {
-	val scheme = MaterialTheme.colorScheme
-	val motion = MaterialTheme.motionScheme
-	val density = LocalDensity.current
-	val canSend = draft.isNotBlank() || stagedImage
-	val imeVisible = WindowInsets.ime.getBottom(density) > 0
-	val expanded = imeVisible || draft.isNotBlank() || stagedImage
-	val corner by animateDpAsState(
-		targetValue = if (expanded) 28.dp else 96.dp,
-		animationSpec = motion.fastSpatialSpec(),
-		label = "composer-corners",
-	)
-	val container by animateColorAsState(
-		targetValue = if (expanded) scheme.surfaceContainerHigh else scheme.surfaceContainer,
-		animationSpec = motion.defaultEffectsSpec(),
-		label = "composer-container",
-	)
-	var fieldBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
-	var textBoundsInField by remember { mutableStateOf<Rect?>(null) }
-	val reportTextBounds = {
-		val field = fieldBoundsInRoot
-		if (field != null) {
-			val local = textBoundsInField
-			onTextFieldBoundsInRoot(
-				if (local != null && local.width > 0f) {
-					Rect(
-						left = field.left + local.left,
-						top = field.top + local.top,
-						right = field.left + local.right,
-						bottom = field.top + local.bottom,
-					)
-				} else {
-					field
-				},
-			)
-		}
-	}
-	Surface(
-		shape = RoundedCornerShape(corner),
-		color = container,
-		contentColor = scheme.onSurface,
-		tonalElevation = 2.dp,
-		modifier = modifier.fillMaxWidth(),
-	) {
-		Column(
-			modifier = Modifier
-				.padding(horizontal = 8.dp, vertical = 8.dp)
-				.animateContentSize(
-					animationSpec = spring(
-						dampingRatio = FlightMotion.DAMPING,
-						stiffness = FlightMotion.STIFFNESS,
-					),
-				),
-		) {
-			if (stagedImage) {
-				Box {
-					ImagePlaceholder(modifier = Modifier.fillMaxWidth().height(180.dp))
-					Surface(
-						shape = CircleShape,
-						color = scheme.scrim.copy(alpha = 0.55f),
-						modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(28.dp),
-						onClick = onClearImage,
-					) {
-						Box(contentAlignment = Alignment.Center) {
-							Icon(
-								imageVector = Icons.Filled.Close,
-								contentDescription = "Remove image",
-								tint = scheme.surface,
-							)
-						}
-					}
-				}
-				Spacer(modifier = Modifier.height(8.dp))
-			}
-			Row(verticalAlignment = Alignment.CenterVertically) {
-				IconButton(onClick = onStageImage) {
-					Icon(Icons.Filled.Add, contentDescription = "Attach")
-				}
-				BasicTextField(
-					value = draft,
-					onValueChange = onDraftChange,
-					onTextLayout = { result ->
-						if (result.lineCount > 0) {
-							var right = 0f
-							for (line in 0 until result.lineCount) {
-								right = maxOf(right, result.getLineRight(line))
-							}
-							textBoundsInField = Rect(
-								left = result.getLineLeft(0),
-								top = result.getLineTop(0),
-								right = right,
-								bottom = result.getLineBottom(result.lineCount - 1),
-							)
-							reportTextBounds()
-						}
-					},
-					textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
-					cursorBrush = SolidColor(scheme.primary),
-					maxLines = 4,
-					modifier = Modifier
-						.weight(1f)
-						.padding(horizontal = 4.dp)
-						.onGloballyPositioned {
-							fieldBoundsInRoot = it.rectInRoot()
-							reportTextBounds()
-						},
-					decorationBox = { inner ->
-						Box(contentAlignment = Alignment.CenterStart) {
-							val placeholderAlpha by animateFloatAsState(
-								targetValue = if (draft.isEmpty()) 1f else 0f,
-								animationSpec = if (draft.isEmpty()) {
-									tween(durationMillis = 220, delayMillis = 140)
-								} else {
-									tween(durationMillis = 60)
-								},
-								label = "placeholder-alpha",
-							)
-							if (placeholderAlpha > 0f) {
-								Text(
-									text = "Ask anything",
-									style = MaterialTheme.typography.bodyLarge,
-									color = scheme.onSurfaceVariant,
-									modifier = Modifier.graphicsLayer { alpha = placeholderAlpha },
-								)
-							}
-							inner()
-						}
-					},
-				)
-				val sendInteraction = remember { MutableInteractionSource() }
-				val pressed by sendInteraction.collectIsPressedAsState()
-				val sendScale by animateFloatAsState(
-					targetValue = if (pressed) 0.82f else 1f,
-					animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-					label = "send-press",
-				)
-				FilledTonalIconButton(
-					onClick = onSend,
-					enabled = canSend,
-					interactionSource = sendInteraction,
-					modifier = Modifier.scale(sendScale),
-				) {
-					Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
-				}
-			}
-			AnimatedVisibility(
-				visible = expanded,
-				enter = expandVertically(animationSpec = motion.slowSpatialSpec()) +
-					fadeIn(animationSpec = motion.defaultEffectsSpec()),
-				exit = shrinkVertically(animationSpec = motion.slowSpatialSpec()) +
-					fadeOut(animationSpec = motion.defaultEffectsSpec()),
-			) {
-				Row(
-					verticalAlignment = Alignment.CenterVertically,
-					modifier = Modifier.padding(start = 4.dp, top = 4.dp),
-				) {
-					ModelSelectorChip(
-						model = selectedModel,
-						effortLabel = effortLabel,
-						onClick = onModelClick,
-					)
-				}
-			}
-		}
-	}
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun ModelSelectorChip(
-	model: ModelDto,
-	effortLabel: String,
-	onClick: () -> Unit,
-	modifier: Modifier = Modifier,
-) {
-	val scheme = MaterialTheme.colorScheme
-	Surface(
-		shape = CircleShape,
-		color = scheme.secondaryContainer,
-		contentColor = scheme.onSecondaryContainer,
-		onClick = onClick,
-		modifier = modifier,
-	) {
-		Row(
-			verticalAlignment = Alignment.CenterVertically,
-			modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-		) {
-			ProviderLogo(
-				logoUrl = model.logoUrl,
-				provider = model.provider,
-				size = 20.dp,
-				modifier = Modifier.padding(end = 6.dp),
-			)
-			Text(
-				text = if (effortLabel.isEmpty()) model.name else "${model.name} · $effortLabel",
-				style = MaterialTheme.typography.labelLarge,
-			)
-			Icon(
-				imageVector = Icons.Filled.KeyboardArrowDown,
-				contentDescription = "Choose model",
-				modifier = Modifier.size(18.dp),
-			)
 		}
 	}
 }
