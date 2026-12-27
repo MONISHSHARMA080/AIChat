@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.ai.ModelsRepository
+import com.agentic.aichat.data.analytics.AnalyticsTracker
 import com.agentic.aichat.data.auth.AuthRepository
 import com.agentic.aichat.data.chat.ChatError
 import com.agentic.aichat.data.chat.ChatFileStore
@@ -30,6 +31,7 @@ class ChatViewModel @Inject constructor(
 	private val fileStore: ChatFileStore,
 	private val modelsRepository: ModelsRepository,
 	private val authRepository: AuthRepository,
+	private val analytics: AnalyticsTracker,
 ) : ViewModel() {
 	private val _uiState = MutableStateFlow(ChatUiState())
 	val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -119,8 +121,12 @@ class ChatViewModel @Inject constructor(
 			}
 			return
 		}
+		val wasNewChat = activeChatId.value == null
+		val provider = _uiState.value.models.firstOrNull { it.id == trimmedRequest.modelId }?.provider.orEmpty()
+		analytics.capture("message_sent", buildMessageSentProperties(trimmedRequest, provider, wasNewChat))
 		_uiState.update { it.copy(pendingTurn = PendingTurn(trimmedRequest), errorToast = null) }
 		sendJob = viewModelScope.launch {
+			var replyFileCount = 0
 			chatRepository.sendMessage(
 				chatId = activeChatId.value,
 				text = trimmedRequest.text,
@@ -133,12 +139,24 @@ class ChatViewModel @Inject constructor(
 						state.copy(pendingTurn = state.pendingTurn?.let { it.copy(replyText = it.replyText + event.text) })
 					}
 					is SendMessageEvent.ReplyFile -> {
+						replyFileCount += 1
 						_uiState.update { state ->
 							state.copy(pendingTurn = state.pendingTurn?.let { it.copy(replyFiles = it.replyFiles + event.attachment) })
 						}
 						resolveFile(event.attachment)
 					}
 					is SendMessageEvent.Saved -> {
+						analytics.capture(
+							"message_completed",
+							mapOf(
+								"model_id" to trimmedRequest.modelId,
+								"reply_file_count" to replyFileCount,
+								"is_new_chat" to wasNewChat,
+							),
+						)
+						if (wasNewChat) {
+							analytics.capture("chat_created", mapOf("model_id" to trimmedRequest.modelId))
+						}
 						_uiState.update { state ->
 							state.copy(
 								newChatModelId = null,
@@ -149,6 +167,10 @@ class ChatViewModel @Inject constructor(
 					}
 					is SendMessageEvent.Failed -> {
 						log("send failed: ${event.error}")
+						analytics.capture(
+							"message_failed",
+							mapOf("model_id" to trimmedRequest.modelId, "error_type" to event.error.code),
+						)
 						_uiState.update { it.applySendFailure(trimmedRequest, event.error) { nextEventId++ } }
 					}
 				}
@@ -164,6 +186,10 @@ class ChatViewModel @Inject constructor(
 
 	fun selectModel(modelId: String) {
 		val chatId = activeChatId.value
+		analytics.capture(
+			"model_selected",
+			mapOf("model_id" to modelId, "is_new_chat" to (chatId == null)),
+		)
 		_uiState.update { current ->
 			current.copy(
 				newChatModelId = if (chatId == null) modelId else null,
@@ -230,6 +256,7 @@ class ChatViewModel @Inject constructor(
 			resolveFile(attachment, retry = true)
 			return
 		}
+		analytics.capture("file_preview_opened", mapOf("mime_type" to attachment.mimeType))
 		previewJob?.cancel()
 		_uiState.update {
 			it.copy(filePreview = FilePreviewState(attachment = attachment, content = FilePreviewContent.Loading))
@@ -264,6 +291,28 @@ class ChatViewModel @Inject constructor(
 
 	fun dismissNavigationPrompt() {
 		_uiState.update { it.copy(isPaywallVisible = false, isSignInVisible = false) }
+	}
+}
+
+private fun buildMessageSentProperties(
+	request: SendRequest,
+	provider: String,
+	isNewChat: Boolean,
+): Map<String, Any> {
+	val charBucket = when {
+		request.text.length < 80 -> "short"
+		request.text.length < 300 -> "medium"
+		else -> "long"
+	}
+	val reasoning = request.reasoning?.ifBlank { null }
+	return buildMap {
+		put("model_id", request.modelId)
+		if (provider.isNotEmpty()) put("provider", provider)
+		put("char_bucket", charBucket)
+		put("has_reasoning", reasoning != null)
+		if (reasoning != null) put("reasoning_level", reasoning)
+		put("is_new_chat", isNewChat)
+		put("source", request.source.analyticsValue)
 	}
 }
 

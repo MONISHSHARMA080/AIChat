@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Button
@@ -49,6 +50,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -204,7 +206,8 @@ internal fun ChatScreenContent(
 		delay(4_500)
 		currentOnClearError(toast.id)
 	}
-	LaunchedEffect(messages.size, pendingTurn?.request?.localKey) {
+	val hasStreamingReply = pendingTurn != null && (pendingTurn.replyText.isNotEmpty() || pendingTurn.replyFiles.isNotEmpty())
+	LaunchedEffect(messages.size, pendingTurn?.request?.localKey, hasStreamingReply) {
 		if (messages.isNotEmpty() || pendingTurn != null) listState.animateScrollToItem(0)
 	}
 	val bottomClearance = maxOf(
@@ -212,6 +215,38 @@ internal fun ChatScreenContent(
 		132.dp + with(density) { bottomInsetPx.toDp() },
 	)
 	val display = remember(messages) { messages.filter { it.role != MessageRole.SYSTEM }.reversed() }
+	val submitMessage: (String, SendSource) -> Unit = { rawText, source ->
+		val model = selectedModel
+		val text = rawText.trim()
+		if (!state.isSending && model != null && text.isNotEmpty()) {
+			val id = "pending-$sentCount"
+			sentCount += 1
+			haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+			val durationScale = Settings.Global.getFloat(
+				context.contentResolver,
+				Settings.Global.ANIMATOR_DURATION_SCALE,
+				1f,
+			)
+			val originPadX = with(density) { 6.dp.toPx() }
+			val originPadY = with(density) { 6.dp.toPx() }
+			val origin = composerBounds.textField?.let {
+				Rect(
+					left = it.left - originPadX,
+					top = it.top - originPadY,
+					right = it.right + originPadX,
+					bottom = it.bottom + originPadY,
+				)
+			} ?: composerBounds.composer
+			if (durationScale > 0f && origin != null) {
+				flightTarget = null
+				activeFlight = SendFlight(id = id, text = text, origin = origin)
+			}
+			onSendMessage(SendRequest(id, text, model.id, safeLevel, source = source))
+			if (source == SendSource.COMPOSER) {
+				draft = TextFieldValue("")
+			}
+		}
+	}
 	Surface(
 		color = scheme.surface,
 		modifier = modifier.fillMaxSize(),
@@ -305,9 +340,11 @@ internal fun ChatScreenContent(
 			EmptyChatWelcome(
 				visible = !hasConversation,
 				selectedModelName = selectedModel?.name,
+				showStarterPrompts = imeBottomPx == 0,
+				onStarterPromptClick = { prompt -> submitMessage(prompt, SendSource.STARTER_PROMPT) },
 				modifier = Modifier
 					.align(Alignment.Center)
-					.padding(top = statusBarTop, bottom = bottomClearance),
+					.padding(top = statusBarTop + 56.dp, bottom = bottomClearance),
 			)
 			if (selectedModel != null || models.isEmpty()) {
 				Box(
@@ -348,35 +385,7 @@ internal fun ChatScreenContent(
 						onModelClick = { showModelSheet = true },
 						isFlightActive = activeFlight != null,
 						onTextFieldBoundsInRoot = { composerBounds.textField = it },
-						onSend = {
-							if (state.isSending) return@ChatComposer
-							val text = draft.text.trim()
-							if (text.isEmpty()) return@ChatComposer
-							val id = "pending-$sentCount"
-							sentCount += 1
-							haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-							val durationScale = Settings.Global.getFloat(
-								context.contentResolver,
-								Settings.Global.ANIMATOR_DURATION_SCALE,
-								1f,
-							)
-							val originPadX = with(density) { 6.dp.toPx() }
-							val originPadY = with(density) { 6.dp.toPx() }
-							val origin = composerBounds.textField?.let {
-								Rect(
-									left = it.left - originPadX,
-									top = it.top - originPadY,
-									right = it.right + originPadX,
-									bottom = it.bottom + originPadY,
-								)
-							} ?: composerBounds.composer
-							if (durationScale > 0f && origin != null) {
-								flightTarget = null
-								activeFlight = SendFlight(id = id, text = text, origin = origin)
-							}
-							onSendMessage(SendRequest(id, text, selectedModel.id, safeLevel))
-							draft = TextFieldValue("")
-						},
+						onSend = { submitMessage(draft.text, SendSource.COMPOSER) },
 						modifier = Modifier.onGloballyPositioned { composerBounds.composer = it.rectInRoot() },
 					)
 				} else if (models.isEmpty()) {
@@ -505,11 +514,33 @@ private fun ChatTopBar(
 	}
 }
 
+private data class StarterPrompt(
+	val label: String,
+	val prompt: String,
+)
+
+private val STARTER_PROMPTS = listOf(
+	StarterPrompt(
+		label = "Compare top AI models",
+		prompt = "Compare how Claude, GPT, and Gemini each approach a complex coding problem.",
+	),
+	StarterPrompt(
+		label = "Draft a launch announcement",
+		prompt = "Write a crisp, engaging product launch announcement I can customize.",
+	),
+	StarterPrompt(
+		label = "Create a markdown checklist",
+		prompt = "Create a clean markdown launch checklist file for a new mobile app.",
+	),
+)
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun EmptyChatWelcome(
 	visible: Boolean,
 	selectedModelName: String?,
+	showStarterPrompts: Boolean,
+	onStarterPromptClick: (String) -> Unit,
 	modifier: Modifier = Modifier,
 ) {
 	val scheme = MaterialTheme.colorScheme
@@ -525,7 +556,7 @@ private fun EmptyChatWelcome(
 	) {
 		Column(
 			horizontalAlignment = Alignment.CenterHorizontally,
-			modifier = Modifier.padding(horizontal = 32.dp),
+			modifier = Modifier.padding(horizontal = 24.dp),
 		) {
 			Surface(
 				shape = RoundedCornerShape(22.dp),
@@ -557,6 +588,46 @@ private fun EmptyChatWelcome(
 					color = scheme.onSurfaceVariant,
 					textAlign = TextAlign.Center,
 				)
+				if (showStarterPrompts) {
+					Spacer(modifier = Modifier.height(24.dp))
+					Column(
+						verticalArrangement = Arrangement.spacedBy(3.dp),
+						modifier = Modifier.fillMaxWidth(),
+					) {
+						STARTER_PROMPTS.forEachIndexed { index, item ->
+							Surface(
+								shape = ListItemDefaults.segmentedShapes(
+									index = index,
+									count = STARTER_PROMPTS.size,
+								).shape,
+								color = scheme.surfaceContainer,
+								contentColor = scheme.onSurface,
+								onClick = { onStarterPromptClick(item.prompt) },
+								modifier = Modifier.fillMaxWidth(),
+							) {
+								Row(
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.spacedBy(12.dp),
+									modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+								) {
+									Text(
+										text = item.label,
+										style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
+										modifier = Modifier.weight(1f),
+									)
+									Icon(
+										imageVector = Icons.Rounded.ArrowUpward,
+										contentDescription = null,
+										tint = scheme.onSurfaceVariant,
+										modifier = Modifier.size(18.dp),
+									)
+								}
+							}
+						}
+					}
+				}
 			}
 		}
 	}

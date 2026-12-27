@@ -3,6 +3,7 @@ package com.agentic.aichat.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.agentic.aichat.data.Outcome
+import com.agentic.aichat.data.analytics.AnalyticsTracker
 import com.agentic.aichat.data.auth.AuthRepository
 import com.agentic.aichat.data.billing.BillingRepository
 import com.agentic.aichat.data.chat.ChatRepository
@@ -29,6 +30,7 @@ class SettingsViewModel @Inject constructor(
 	private val billingRepository: BillingRepository,
 	private val authRepository: AuthRepository,
 	private val chatRepository: ChatRepository,
+	private val analytics: AnalyticsTracker,
 ) : ViewModel() {
 	private val _uiState = MutableStateFlow(SettingsUiState())
 	val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
@@ -48,7 +50,9 @@ class SettingsViewModel @Inject constructor(
 		_uiState.update { it.copy(isSigningOut = true) }
 		viewModelScope.launch {
 			withContext(NonCancellable) {
+				analytics.capture("signed_out")
 				authRepository.signOut()
+				analytics.syncUser(null)
 				chatRepository.clearLocalData()
 			}
 			_uiState.update { it.copy(isSigningOut = false, isSignedOut = true) }
