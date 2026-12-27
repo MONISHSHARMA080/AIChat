@@ -42,6 +42,7 @@ class AiChatApplication : Application() {
 
 	private fun syncRevenueCatUser(uid: String?) {
 		if (uid == null) {
+			if (Purchases.sharedInstance.isAnonymous) return
 			Purchases.sharedInstance.logOut(object : ReceiveCustomerInfoCallback {
 				override fun onReceived(customerInfo: CustomerInfo) {
 					log("RevenueCat logout completed")

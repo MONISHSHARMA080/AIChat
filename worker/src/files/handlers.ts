@@ -1,6 +1,7 @@
 import { Effect, Option, Schema } from "effect";
 import type { AuthUser } from "../auth/firebase.ts";
-import { InvalidArgumentError, NotFoundError } from "../platform/errors.ts";
+import { Billing } from "../billing/revenuecat.ts";
+import { InvalidArgumentError, NotFoundError, ResourceExhaustedError } from "../platform/errors.ts";
 import { parseJsonBody } from "../platform/http.ts";
 import { FileStorage, fileUrlForId, MAX_FILE_BYTES } from "./storage.ts";
 
@@ -12,12 +13,18 @@ export const handleUploadFileRequest = Effect.fn("handleUploadFileRequest")(func
 	request: Request,
 	user: AuthUser,
 ) {
-	const fileStorage = yield* FileStorage;
 	const contentLength = Number(request.headers.get("Content-Length"));
 	if (Number.isFinite(contentLength) && contentLength > MAX_FILE_BYTES + 64 * 1024) {
 		return yield* new InvalidArgumentError({ message: "file exceeds maximum byte size" });
 	}
 
+	const billing = yield* Billing;
+	const usage = yield* billing.getUserUsage(user.uid);
+	if (usage.balance <= 0) {
+		return yield* new ResourceExhaustedError({ message: "insufficient coins to upload files" });
+	}
+
+	const fileStorage = yield* FileStorage;
 	const formData = yield* Effect.tryPromise({
 		try: () => request.formData(),
 		catch: () => new InvalidArgumentError({ message: "expected multipart form data" }),

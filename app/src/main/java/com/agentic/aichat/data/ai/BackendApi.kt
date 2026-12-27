@@ -52,6 +52,13 @@ class BackendApi @Inject constructor(
 			decode = {},
 		)
 
+	suspend fun deleteAccount(): Outcome<Unit, ChatError> =
+		executeBackendRequest(
+			json = json,
+			request = { client.post("auth/delete") },
+			decode = {},
+		)
+
 	suspend fun getUsage(): Outcome<UsageResponseDto, ChatError> =
 		executeBackendRequest(
 			json = json,

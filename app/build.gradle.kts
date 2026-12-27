@@ -29,6 +29,10 @@ val skipPostHogRelease: Boolean = project.findProperty("skipPostHog")?.toString(
 val postHogHost: String = buildConfigValue("posthog.host", "POSTHOG_HOST").ifBlank { "https://us.i.posthog.com" }
 val privacyPolicyUrl: String = buildConfigValue("privacy.policy.url", "PRIVACY_POLICY_URL")
 val termsOfServiceUrl: String = buildConfigValue("terms.of.service.url", "TERMS_OF_SERVICE_URL")
+val releaseKeystoreFile: String = buildConfigValue("release.keystore.file", "KEYSTORE_FILE")
+val releaseKeystorePassword: String = buildConfigValue("release.keystore.password", "KEYSTORE_PASSWORD")
+val releaseKeyAlias: String = buildConfigValue("release.key.alias", "KEY_ALIAS")
+val releaseKeyPassword: String = buildConfigValue("release.key.password", "KEY_PASSWORD")
 fun normalizeBaseUrl(url: String): String = url.trim().let { if (it.endsWith("/")) it else "$it/" }
 val backendBaseUrlDebug: String = normalizeBaseUrl(
 	buildConfigValue("backend.base.url", "BACKEND_BASE_URL").ifBlank { "http://10.0.2.2:5173/" }
@@ -45,7 +49,7 @@ android {
 
 	defaultConfig {
 		applicationId = "com.agentic.aichat"
-		minSdk = 35
+		minSdk = 26
 		targetSdk = 37
 		versionCode = 1
 		versionName = "1.0"
@@ -60,6 +64,18 @@ android {
 		buildConfigField("String", "TERMS_OF_SERVICE_URL", "\"$termsOfServiceUrl\"")
 	}
 
+	val hasReleaseKeystore = releaseKeystoreFile.isNotBlank() && file(releaseKeystoreFile).exists()
+	if (hasReleaseKeystore) {
+		signingConfigs {
+			create("release") {
+				storeFile = file(releaseKeystoreFile)
+				storePassword = releaseKeystorePassword
+				keyAlias = releaseKeyAlias
+				keyPassword = releaseKeyPassword
+			}
+		}
+	}
+
 	buildTypes {
 		debug {
 			buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrlDebug\"")
@@ -71,8 +87,12 @@ android {
 			buildConfigField("String", "REVENUECAT_PUBLIC_SDK_KEY", "\"$revenueCatPublicSdkKeyRelease\"")
 			buildConfigField("String", "POSTHOG_API_KEY", "\"$postHogApiKeyRelease\"")
 			buildConfigField("boolean", "SKIP_POSTHOG", skipPostHogRelease.toString())
+			if (hasReleaseKeystore) {
+				signingConfig = signingConfigs.getByName("release")
+			}
+			isShrinkResources = true
 			optimization {
-				enable = false
+				enable = true
 			}
 		}
 	}
@@ -336,14 +356,11 @@ dependencies {
 	implementation(libs.androidx.compose.material3.adaptive.navigation.suite)
 	implementation(libs.androidx.compose.material.icons.core)
 	implementation(libs.androidx.compose.material.icons.extended)
-	implementation(libs.androidx.contentpager)
 	implementation(libs.androidx.navigation3.runtime)
 	implementation(libs.androidx.navigation3.ui)
 	implementation(libs.androidx.room3.runtime)
 	implementation(libs.revenuecat.purchases)
 	implementation(libs.posthog.android)
-	implementation(libs.androidx.play.review)
-	implementation(libs.androidx.play.review.ktx)
 	implementation(libs.androidx.compose.ui)
 	implementation(libs.androidx.compose.ui.graphics)
 	implementation(libs.androidx.compose.ui.tooling.preview)

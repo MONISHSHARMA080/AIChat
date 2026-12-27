@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.analytics.AnalyticsTracker
+import com.agentic.aichat.data.auth.AuthRepository
 import com.agentic.aichat.data.billing.BillingError
 import com.agentic.aichat.data.billing.BillingRepository
 import com.revenuecat.purchases.Package
@@ -27,6 +28,7 @@ data class PaywallUiState(
 @HiltViewModel
 class PaywallViewModel @Inject constructor(
 	private val billingRepository: BillingRepository,
+	private val authRepository: AuthRepository,
 	private val analytics: AnalyticsTracker,
 ) : ViewModel() {
 	private val _uiState = MutableStateFlow(PaywallUiState())
@@ -54,10 +56,21 @@ class PaywallViewModel @Inject constructor(
 	}
 
 	fun purchase(activity: Activity, pkg: Package) {
+		if (_uiState.value.isPurchasing) return
 		_uiState.update { it.copy(isPurchasing = true, error = null) }
 		val props = mapOf("product_id" to pkg.product.id, "package_type" to pkg.packageType.name)
 		analytics.capture("purchase_started", props)
 		viewModelScope.launch {
+			if (billingRepository.ensureLoggedIn(authRepository.currentUserId) is Outcome.Err) {
+				analytics.capture("purchase_failed", props)
+				_uiState.update {
+					it.copy(
+						isPurchasing = false,
+						error = "Could not sync your account for billing. Try again.",
+					)
+				}
+				return@launch
+			}
 			when (val result = billingRepository.purchase(activity, pkg)) {
 				is Outcome.Ok -> {
 					analytics.capture("purchase_completed", props)
@@ -83,17 +96,31 @@ class PaywallViewModel @Inject constructor(
 	}
 
 	fun restore() {
+		if (_uiState.value.isPurchasing) return
 		_uiState.update { it.copy(isPurchasing = true, error = null) }
 		viewModelScope.launch {
+			if (billingRepository.ensureLoggedIn(authRepository.currentUserId) is Outcome.Err) {
+				analytics.capture("restore_failed")
+				_uiState.update {
+					it.copy(
+						isPurchasing = false,
+						error = "Could not sync your account for billing. Try again.",
+					)
+				}
+				return@launch
+			}
 			when (val result = billingRepository.restore()) {
 				is Outcome.Ok -> {
-					val found = result.value.entitlements.active.isNotEmpty()
-					analytics.capture("restore_completed", mapOf("found" to found))
+					val found = result.value.hasAccess
+					analytics.capture(
+						"restore_completed",
+						mapOf("found" to found, "balance" to result.value.balance),
+					)
 					_uiState.update {
 						if (found) {
 							it.copy(isPurchasing = false, purchased = true)
 						} else {
-							it.copy(isPurchasing = false, error = "No purchases found.")
+							it.copy(isPurchasing = false, error = "No active purchases or coins found.")
 						}
 					}
 				}

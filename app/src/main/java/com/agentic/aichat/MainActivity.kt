@@ -2,6 +2,7 @@ package com.agentic.aichat
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -29,7 +30,7 @@ class MainActivity : ComponentActivity() {
 
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
-		if (BuildConfig.DEBUG) {
+		if (BuildConfig.DEBUG && Build.VERSION.SDK_INT >= 37) {
 			if (
 				ContextCompat.checkSelfPermission(
 					this,
@@ -40,7 +41,9 @@ class MainActivity : ComponentActivity() {
 			}
 		}
 		enableEdgeToEdge()
-		window.isNavigationBarContrastEnforced = false
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+			window.isNavigationBarContrastEnforced = false
+		}
 		val startSignedIn = authRepository.isSignedIn
 		setContent {
 			AIChatTheme {
