@@ -35,6 +35,7 @@ fun AppNavDisplay(
 	startSignedIn: Boolean,
 	modifier: Modifier = Modifier,
 	onScreenChanged: (String) -> Unit = {},
+	onTrackEvent: (String, Map<String, Any>) -> Unit = { _, _ -> },
 ) {
 	val backStack = rememberNavBackStack(if (startSignedIn) ChatDetail() else SignIn)
 	val currentOnScreenChanged by rememberUpdatedState(onScreenChanged)
@@ -70,7 +71,10 @@ fun AppNavDisplay(
 					ChatScreen(
 						chatId = key.chatId,
 						onOpenChatList = { backStack.add(ChatList) },
-						onOpenPaywall = { backStack.add(Paywall) },
+						onOpenPaywall = {
+							onTrackEvent("paywall_opened", mapOf("source" to "out_of_credits"))
+							backStack.add(Paywall)
+						},
 						onOpenSignIn = { backStack.resetTo(SignIn) },
 						viewModel = hiltViewModel(key = key.chatId ?: "chat_new"),
 					)
@@ -78,15 +82,24 @@ fun AppNavDisplay(
 				entry<ChatList> {
 					ChatListScreen(
 						onBack = { backStack.popSafely() },
-						onChatSelected = { chatId -> backStack.add(ChatDetail(chatId)) },
+						onChatSelected = { chatId ->
+							onTrackEvent("chat_opened", mapOf("source" to "chat_list"))
+							backStack.add(ChatDetail(chatId))
+						},
 						onOpenSettings = { backStack.add(Settings) },
-						onNewChat = { backStack.add(ChatDetail()) },
+						onNewChat = {
+							onTrackEvent("new_chat_started", mapOf("source" to "chat_list"))
+							backStack.add(ChatDetail())
+						},
 					)
 				}
 				entry<Settings> {
 					SettingsScreen(
 						onBack = { backStack.popSafely() },
-						onOpenPaywall = { backStack.add(Paywall) },
+						onOpenPaywall = {
+							onTrackEvent("paywall_opened", mapOf("source" to "settings"))
+							backStack.add(Paywall)
+						},
 						onOpenMcpServers = {
 							if (backStack.lastOrNull() != McpServers) {
 								backStack.add(McpServers)

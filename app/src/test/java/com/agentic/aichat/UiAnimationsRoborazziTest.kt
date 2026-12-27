@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -83,6 +84,30 @@ class UiAnimationsRoborazziTest {
 	)
 
 	@OptIn(ExperimentalRoborazziApi::class)
+	private fun runOrRecordVideo(
+		filePath: String,
+		videoOptions: RoboVideoOptions,
+		block: (pause: (Long) -> Unit) -> Unit,
+	) {
+		var ran = false
+		recordScreenRoboVideo(
+			composeRule = composeRule,
+			filePath = filePath,
+			videoOptions = videoOptions,
+		) {
+			ran = true
+			block { ms -> delay(ms) }
+		}
+		if (!ran) {
+			block { ms ->
+				composeRule.mainClock.advanceTimeBy(ms)
+				composeRule.waitForIdle()
+			}
+			composeRule.waitForIdle()
+		}
+	}
+
+	@OptIn(ExperimentalRoborazziApi::class)
 	@Test
 	fun modelPickerSearchToggleStaysVerticallyStable() {
 		composeRule.setContent {
@@ -99,16 +124,15 @@ class UiAnimationsRoborazziTest {
 			}
 		}
 		composeRule.waitForIdle()
-		recordScreenRoboVideo(
-			composeRule = composeRule,
+		runOrRecordVideo(
 			filePath = "$outDir/model_picker_search.gif",
 			videoOptions = RoboVideoOptions(fps = 20, settleTimeoutMillis = 800),
-		) {
-			delay(200)
+		) { pause ->
+			pause(200)
 			composeRule.onNodeWithContentDescription("Search models").performClick()
-			delay(500)
+			pause(500)
 			composeRule.onNodeWithContentDescription("Back to models").performClick()
-			delay(500)
+			pause(500)
 		}
 		composeRule.onNodeWithText("Choose model").assertIsDisplayed()
 		composeRule.onNodeWithText("Reasoning effort").assertIsDisplayed()
@@ -147,14 +171,13 @@ class UiAnimationsRoborazziTest {
 		}
 		composeRule.onNodeWithText("Ask anything").performTextInput("Explain quantum computing")
 		composeRule.waitForIdle()
-		recordScreenRoboVideo(
-			composeRule = composeRule,
+		runOrRecordVideo(
 			filePath = "$outDir/failed_send.gif",
 			videoOptions = RoboVideoOptions(fps = 20, settleTimeoutMillis = 800),
-		) {
-			delay(150)
+		) { pause ->
+			pause(150)
 			composeRule.onNodeWithContentDescription("Send").performClick()
-			delay(450)
+			pause(450)
 			val failedText = uiState.pendingTurn?.request?.text.orEmpty()
 			uiState = uiState.copy(
 				pendingTurn = null,
@@ -164,7 +187,7 @@ class UiAnimationsRoborazziTest {
 					message = "Couldn't reach the chat service. Please try again.",
 				),
 			)
-			delay(500)
+			pause(500)
 		}
 		composeRule.onNodeWithText("Explain quantum computing").assertIsDisplayed()
 		composeRule.onNodeWithText("Couldn't reach the chat service. Please try again.").assertIsDisplayed()
@@ -220,14 +243,13 @@ class UiAnimationsRoborazziTest {
 		}
 		composeRule.onNodeWithText("Ask anything").performTextInput("Make the send animation feel like iMessage")
 		composeRule.waitForIdle()
-		recordScreenRoboVideo(
-			composeRule = composeRule,
+		runOrRecordVideo(
 			filePath = "$outDir/send_animation.gif",
 			videoOptions = RoboVideoOptions(fps = 25, settleTimeoutMillis = 900),
-		) {
-			delay(120)
+		) { pause ->
+			pause(120)
 			composeRule.onNodeWithContentDescription("Send").performClick()
-			delay(750)
+			pause(750)
 		}
 		composeRule.onNodeWithText("Make the send animation feel like iMessage").assertIsDisplayed()
 	}
@@ -404,29 +426,30 @@ class UiAnimationsRoborazziTest {
 			}
 		}
 		composeRule.waitForIdle()
-		recordScreenRoboVideo(
-			composeRule = composeRule,
+		runOrRecordVideo(
 			filePath = "$outDir/onboarding_flow.gif",
 			videoOptions = RoboVideoOptions(fps = 15, settleTimeoutMillis = 800),
-		) {
-			delay(350)
+		) { pause ->
+			pause(350)
 			composeRule.onNodeWithText("Continue with Google").performClick()
-			delay(400)
+			pause(400)
 			signedIn = true
-			delay(500)
+			pause(500)
 			composeRule.onNodeWithText("Compare top AI models").performClick()
-			delay(650)
+			pause(650)
 			chatState = chatState.copy(
 				pendingTurn = chatState.pendingTurn?.copy(
 					replyText = "Here is how Claude, GPT, and Gemini compare on complex architecture tasks.",
 				),
 			)
-			delay(450)
+			pause(450)
+		}
+		val replyText = "Here is how Claude, GPT, and Gemini compare on complex architecture tasks."
+		composeRule.waitUntil(timeoutMillis = 5_000) {
+			composeRule.onAllNodesWithText(replyText).fetchSemanticsNodes().isNotEmpty()
 		}
 		composeRule.onNodeWithText("Compare top AI models").assertDoesNotExist()
-		composeRule.onNodeWithText(
-			"Here is how Claude, GPT, and Gemini compare on complex architecture tasks.",
-		).assertIsDisplayed()
+		composeRule.onNodeWithText(replyText).assertIsDisplayed()
 	}
 
 	@OptIn(ExperimentalRoborazziApi::class)
@@ -481,22 +504,21 @@ class UiAnimationsRoborazziTest {
 			}
 		}
 		composeRule.waitForIdle()
-		recordScreenRoboVideo(
-			composeRule = composeRule,
+		runOrRecordVideo(
 			filePath = "$outDir/add_mcp_server.gif",
 			videoOptions = RoboVideoOptions(fps = 15, settleTimeoutMillis = 800),
-		) {
-			delay(300)
+		) { pause ->
+			pause(300)
 			composeRule.onNodeWithText("Add MCP server").performClick()
-			delay(400)
+			pause(400)
 			composeRule.onNodeWithText("Server name").performTextInput("Context7 Docs")
-			delay(250)
+			pause(250)
 			composeRule.onNodeWithText("Server URL").performTextInput("https://mcp.context7.com/mcp")
-			delay(250)
+			pause(250)
 			composeRule.onNodeWithText("Streamable HTTP").performClick()
-			delay(250)
+			pause(250)
 			composeRule.onNodeWithText("Connect server").performClick()
-			delay(500)
+			pause(500)
 		}
 		composeRule.onNodeWithText("Context7 Docs").assertIsDisplayed()
 		composeRule.onNodeWithText("https://mcp.context7.com/mcp").assertIsDisplayed()

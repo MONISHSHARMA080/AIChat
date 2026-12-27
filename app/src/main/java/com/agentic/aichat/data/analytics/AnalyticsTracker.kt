@@ -1,12 +1,19 @@
 package com.agentic.aichat.data.analytics
 
 import android.content.Context
+import android.os.Build
 import com.agentic.aichat.BuildConfig
+import com.posthog.PersonProfiles
 import com.posthog.PostHog
 import com.posthog.android.PostHogAndroid
 import com.posthog.android.PostHogAndroidConfig
 import javax.inject.Inject
 import javax.inject.Singleton
+
+private val EMULATOR_FINGERPRINT_PREFIXES = listOf("generic", "unknown")
+private val EMULATOR_HARDWARE_MARKERS = listOf("goldfish", "ranchu")
+private val EMULATOR_MODEL_MARKERS = listOf("google_sdk", "Emulator", "Android SDK built for x86")
+private val EMULATOR_PRODUCT_MARKERS = listOf("sdk", "vbox86p", "emulator", "simulator")
 
 @Singleton
 class AnalyticsTracker @Inject constructor() {
@@ -16,11 +23,22 @@ class AnalyticsTracker @Inject constructor() {
 	private var identifiedUserId: String? = null
 	private var lastScreenName: String? = null
 
+	val isEnabled: Boolean = !BuildConfig.DEBUG &&
+		!BuildConfig.SKIP_POSTHOG &&
+		BuildConfig.POSTHOG_API_KEY.isNotBlank() &&
+		!listOf(
+			Build.BRAND.startsWith("generic") && Build.DEVICE.startsWith("generic"),
+			Build.MANUFACTURER.contains("Genymotion"),
+			EMULATOR_FINGERPRINT_PREFIXES.any { Build.FINGERPRINT.startsWith(it) },
+			EMULATOR_HARDWARE_MARKERS.any { Build.HARDWARE.contains(it) },
+			EMULATOR_MODEL_MARKERS.any { Build.MODEL.contains(it) },
+			EMULATOR_PRODUCT_MARKERS.any { Build.PRODUCT.contains(it) },
+		).any { it }
+
 	@Synchronized
 	fun setup(context: Context) {
-		if (isInitialized) return
+		if (isInitialized || !isEnabled) return
 		val token = BuildConfig.POSTHOG_API_KEY.trim()
-		if (token.isEmpty()) return
 		val config = PostHogAndroidConfig(
 			projectToken = token,
 			host = BuildConfig.POSTHOG_HOST,
@@ -28,8 +46,16 @@ class AnalyticsTracker @Inject constructor() {
 			debug = BuildConfig.DEBUG
 			captureApplicationLifecycleEvents = true
 			captureScreenViews = false
+			personProfiles = PersonProfiles.ALWAYS
+			errorTrackingConfig.autoCapture = true
+			sessionReplay = true
+			sessionReplayConfig.screenshot = true
+			sessionReplayConfig.maskAllTextInputs = false
+			sessionReplayConfig.maskAllImages = false
+			sessionReplayConfig.captureLogcat = BuildConfig.DEBUG
 		}
 		PostHogAndroid.setup(context, config)
+		PostHog.optIn()
 		isInitialized = true
 	}
 

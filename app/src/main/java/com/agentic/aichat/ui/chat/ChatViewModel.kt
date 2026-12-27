@@ -154,6 +154,9 @@ class ChatViewModel @Inject constructor(
 								"is_new_chat" to wasNewChat,
 							),
 						)
+						if (wasNewChat) {
+							analytics.capture("chat_created", mapOf("model_id" to trimmedRequest.modelId))
+						}
 						_uiState.update { state ->
 							state.copy(
 								newChatModelId = null,
