@@ -9,8 +9,14 @@ import {
 } from "./chat/handlers.ts";
 import { handleDownloadFileRequest, handleUploadFileRequest } from "./files/handlers.ts";
 import { makeAppLayer } from "./layers.ts";
+import {
+	handleCreateMcpServerRequest,
+	handleDeleteMcpServerRequest,
+	handleListMcpServersRequest,
+	handleToggleMcpServerRequest,
+} from "./mcp/handlers.ts";
 import { ModelCatalogService } from "./models/catalog.ts";
-import { MethodNotAllowedError, NotFoundError } from "./platform/errors.ts";
+import { MethodNotAllowedError, NotFoundError, UnauthenticatedError } from "./platform/errors.ts";
 import { runWorkerEffect } from "./platform/runtime.ts";
 
 export { Sandbox } from "@cloudflare/sandbox";
@@ -35,13 +41,21 @@ const routeRequest = Effect.fn("routeRequest")(function* (request: Request) {
 
 	const auth = yield* FirebaseAuth;
 	const user = yield* auth.authenticateRequest(request);
+	const users = yield* UserRepository;
+
+	if (pathname === "/auth/delete") {
+		yield* assertMethod(request, "POST");
+		return Response.json(yield* users.softDeleteUser(user));
+	}
+	if (pathname === "/auth/sync") {
+		yield* assertMethod(request, "POST");
+		return Response.json(yield* users.upsertUser(user));
+	}
+	if (yield* users.isDeleted(user.uid)) {
+		return yield* new UnauthenticatedError({ message: "account deleted" });
+	}
 
 	switch (pathname) {
-		case "/auth/sync": {
-			yield* assertMethod(request, "POST");
-			const users = yield* UserRepository;
-			return Response.json(yield* users.upsertUser(user));
-		}
 		case "/usage": {
 			yield* assertMethod(request, "GET");
 			const billing = yield* Billing;
@@ -66,6 +80,20 @@ const routeRequest = Effect.fn("routeRequest")(function* (request: Request) {
 		case "/files/download":
 			yield* assertMethod(request, "POST");
 			return yield* handleDownloadFileRequest(request, user);
+		case "/mcp/servers":
+			if (request.method === "GET") {
+				return yield* handleListMcpServersRequest(user);
+			}
+			if (request.method === "POST") {
+				return yield* handleCreateMcpServerRequest(request, user);
+			}
+			return yield* new MethodNotAllowedError({ message: "method not allowed" });
+		case "/mcp/servers/toggle":
+			yield* assertMethod(request, "POST");
+			return yield* handleToggleMcpServerRequest(request, user);
+		case "/mcp/servers/delete":
+			yield* assertMethod(request, "POST");
+			return yield* handleDeleteMcpServerRequest(request, user);
 		default:
 			return yield* new NotFoundError({ message: "not found" });
 	}

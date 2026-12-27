@@ -11,7 +11,7 @@ export const FILE_COLUMNS = "id, chatId, userId, name, mimeType, size, r2Key, cr
 
 const FILE_URL_PREFIX = "/files/";
 const INSERT_FILE_SQL = `INSERT INTO files (${FILE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
-const DELETE_FILE_SQL = "DELETE FROM files WHERE id = ? AND userId = ?";
+const DELETE_FILE_SQL = "DELETE FROM files WHERE id = ? AND userId = ? AND deletedAt IS NULL";
 
 const READABLE_TEXT_MEDIA_TYPES = new Set([
 	"application/json",
@@ -134,12 +134,38 @@ function makeStoreFile(bucket: R2Bucket, d1: D1["Service"]) {
 	});
 }
 
-function makeHydrateModelMessages(
-	getFileObject: (
-		r2Key: string,
-		options?: R2GetOptions,
-	) => Effect.Effect<Option.Option<R2ObjectBody>, InternalError>,
+type FileObjectLoader = (
+	r2Key: string,
+	options?: R2GetOptions,
+) => Effect.Effect<Option.Option<R2ObjectBody>, InternalError>;
+
+const loadHydratedFile = Effect.fnUntraced(function* (
+	getFileObject: FileObjectLoader,
+	uid: string,
+	fileId: string,
 ) {
+	const maybeObject = yield* getFileObject(`users/${uid}/files/${fileId}`);
+	if (Option.isNone(maybeObject)) return null;
+	const object = maybeObject.value;
+	if (object.size > MAX_FILE_BYTES) {
+		yield* Effect.tryPromise(() => object.body.cancel()).pipe(Effect.ignore);
+		return null;
+	}
+	const mimeType = object.httpMetadata?.contentType ?? "application/octet-stream";
+	const arrayBuffer = yield* Effect.tryPromise({
+		try: () => object.arrayBuffer(),
+		catch: errorMessage,
+	}).pipe(
+		Effect.tapError((error) =>
+			Effect.logError("r2_hydrate_failed").pipe(Effect.annotateLogs({ uid, fileId, error })),
+		),
+		Effect.mapError(() => new InternalError({ message: "failed to load chat attachments" })),
+	);
+	const base64 = Buffer.from(arrayBuffer).toString("base64");
+	return [fileId, { mimeType, url: `data:${mimeType};base64,${base64}` }] as const;
+});
+
+function makeHydrateModelMessages(d1: D1["Service"], getFileObject: FileObjectLoader) {
 	return Effect.fn("FileStorage.hydrateModelMessages")(function* (
 		messages: readonly UIMessage[],
 		uid: string,
@@ -155,34 +181,23 @@ function makeHydrateModelMessages(
 			}
 		}
 
+		const activeFileIds =
+			recentIds.size === 0
+				? []
+				: (yield* d1.run("getActiveFileIds", (db) => {
+						const ids = [...recentIds];
+						const placeholders = ids.map(() => "?").join(", ");
+						return db
+							.prepare(
+								`SELECT id FROM files WHERE userId = ? AND deletedAt IS NULL AND id IN (${placeholders})`,
+							)
+							.bind(uid, ...ids)
+							.all<{ id: string }>();
+					})).results.map((row) => row.id);
+
 		const entries = yield* Effect.forEach(
-			[...recentIds],
-			(fileId) =>
-				Effect.gen(function* () {
-					const maybeObject = yield* getFileObject(`users/${uid}/files/${fileId}`);
-					if (Option.isNone(maybeObject)) return null;
-					const object = maybeObject.value;
-					if (object.size > MAX_FILE_BYTES) {
-						yield* Effect.tryPromise(() => object.body.cancel()).pipe(Effect.ignore);
-						return null;
-					}
-					const mimeType = object.httpMetadata?.contentType ?? "application/octet-stream";
-					const arrayBuffer = yield* Effect.tryPromise({
-						try: () => object.arrayBuffer(),
-						catch: errorMessage,
-					}).pipe(
-						Effect.tapError((error) =>
-							Effect.logError("r2_hydrate_failed").pipe(
-								Effect.annotateLogs({ uid, fileId, error }),
-							),
-						),
-						Effect.mapError(
-							() => new InternalError({ message: "failed to load chat attachments" }),
-						),
-					);
-					const base64 = Buffer.from(arrayBuffer).toString("base64");
-					return [fileId, { mimeType, url: `data:${mimeType};base64,${base64}` }] as const;
-				}),
+			activeFileIds,
+			(fileId) => loadHydratedFile(getFileObject, uid, fileId),
 			{ concurrency: "unbounded" },
 		);
 
@@ -270,7 +285,9 @@ export class FileStorage extends Context.Service<
 			) {
 				const row = yield* d1.run("getFileById", (db) =>
 					db
-						.prepare(`SELECT ${FILE_COLUMNS} FROM files WHERE id = ? AND userId = ? LIMIT 1`)
+						.prepare(
+							`SELECT ${FILE_COLUMNS} FROM files WHERE id = ? AND userId = ? AND deletedAt IS NULL LIMIT 1`,
+						)
 						.bind(fileId, userId)
 						.first<FileRow>(),
 				);
@@ -314,7 +331,7 @@ export class FileStorage extends Context.Service<
 				deleteFiles: makeDeleteFiles(env.FILES_BUCKET, d1),
 				getFileObject,
 				readTextObject,
-				hydrateModelMessages: makeHydrateModelMessages(getFileObject),
+				hydrateModelMessages: makeHydrateModelMessages(d1, getFileObject),
 			});
 		}),
 	);

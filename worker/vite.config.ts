@@ -8,7 +8,18 @@ export default defineConfig({
 		options: { typeAware: true, typeCheck: true },
 		jsPlugins: ["./lint-rules.mjs"],
 		rules: {
-			"typescript/no-deprecated": "error",
+			"typescript/no-deprecated": [
+				"error",
+				{
+					allow: [
+						{
+							from: "package",
+							name: "SSEClientTransport",
+							package: "@modelcontextprotocol/client",
+						},
+					],
+				},
+			],
 			"typescript/no-floating-promises": "error",
 			"typescript/no-explicit-any": "error",
 			"typescript/no-unsafe-type-assertion": "error",
@@ -41,6 +52,7 @@ export default defineConfig({
 										"../models/*",
 										"../files/*",
 										"../chat/*",
+										"../mcp/*",
 										"../index.ts",
 									],
 									message: "Platform modules must not import feature modules or src/index.ts.",
@@ -79,6 +91,8 @@ export default defineConfig({
 					"src/billing/**/*.ts",
 					"src/models/**/*.ts",
 					"src/files/storage.ts",
+					"src/mcp/repository.ts",
+					"src/mcp/client.ts",
 				],
 				rules: {
 					"no-restricted-imports": [
@@ -112,7 +126,7 @@ export default defineConfig({
 				},
 			},
 			{
-				files: ["src/files/handlers.ts", "src/chat/handlers.ts"],
+				files: ["src/files/handlers.ts", "src/chat/handlers.ts", "src/mcp/handlers.ts"],
 				rules: {
 					"no-restricted-imports": [
 						"error",
