@@ -2,6 +2,9 @@ package com.agentic.aichat
 
 import android.app.Application
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -18,6 +21,7 @@ import com.agentic.aichat.data.chat.db.entity.ChatEntity
 import com.agentic.aichat.data.chat.db.entity.MessageEntity
 import com.agentic.aichat.data.chat.db.entity.MessageRole
 import com.agentic.aichat.data.chat.db.entity.MessageStatus
+import com.agentic.aichat.data.mcp.McpServerDto
 import com.agentic.aichat.ui.chat.ChatErrorToast
 import com.agentic.aichat.ui.chat.ChatScreenContent
 import com.agentic.aichat.ui.chat.ChatUiState
@@ -25,6 +29,10 @@ import com.agentic.aichat.ui.chat.ModelPickerSheet
 import com.agentic.aichat.ui.chat.PendingTurn
 import com.agentic.aichat.ui.chat.RestoredDraft
 import com.agentic.aichat.ui.chatlist.ChatListContent
+import com.agentic.aichat.ui.mcp.McpServersScreenContent
+import com.agentic.aichat.ui.mcp.McpServersUiState
+import com.agentic.aichat.ui.signin.SignInScreenContent
+import com.agentic.aichat.ui.signin.SignInUiState
 import com.agentic.aichat.ui.theme.AIChatTheme
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.RoboVideoOptions
@@ -336,5 +344,162 @@ class UiAnimationsRoborazziTest {
 		composeRule.waitForIdle()
 		composeRule.onNodeWithText("Play Store Launch Plan").assertIsDisplayed()
 		composeRule.onRoot().captureRoboImage(filePath = "$outDir/chat_screen_active.png")
+	}
+
+	@Test
+	fun onboardingSignInAndStarterPromptFlow() {
+		var darkTheme by mutableStateOf(true)
+		composeRule.setContent {
+			AIChatTheme(darkTheme = darkTheme) {
+				SignInScreenContent(
+					uiState = SignInUiState.Idle,
+					onGoogleSignIn = {},
+				)
+			}
+		}
+		composeRule.waitForIdle()
+		composeRule.onNodeWithText("Every top AI model.\nOne subscription.").assertIsDisplayed()
+		composeRule.onNodeWithText("Continue with Google").assertIsDisplayed()
+		composeRule.onNodeWithText("Skip for now").assertDoesNotExist()
+		composeRule.onRoot().captureRoboImage(filePath = "$outDir/onboarding_sign_in_dark.png")
+
+		darkTheme = false
+		composeRule.waitForIdle()
+		composeRule.onRoot().captureRoboImage(filePath = "$outDir/onboarding_sign_in_light.png")
+	}
+
+	@OptIn(ExperimentalRoborazziApi::class)
+	@Test
+	fun onboardingFlowTransitionsIntoFirstStarterPromptChat() {
+		var signedIn by mutableStateOf(false)
+		var signInState by mutableStateOf<SignInUiState>(SignInUiState.Idle)
+		var chatState by mutableStateOf(
+			ChatUiState(
+				models = sampleModels,
+				isLoadingModels = false,
+				newChatModelId = sampleModels.first().id,
+			),
+		)
+		composeRule.setContent {
+			AIChatTheme(darkTheme = true) {
+				Surface(color = MaterialTheme.colorScheme.surface) {
+					AnimatedContent(targetState = signedIn, label = "onboarding-flow") { isSignedIn ->
+						if (!isSignedIn) {
+							SignInScreenContent(
+								uiState = signInState,
+								onGoogleSignIn = { signInState = SignInUiState.Loading },
+							)
+						} else {
+							ChatScreenContent(
+								state = chatState,
+								onSendMessage = { req -> chatState = chatState.copy(pendingTurn = PendingTurn(req)) },
+								onRetryModels = {},
+								onSelectModel = {},
+								onClearError = { _ -> },
+								onFileClick = {},
+							)
+						}
+					}
+				}
+			}
+		}
+		composeRule.waitForIdle()
+		recordScreenRoboVideo(
+			composeRule = composeRule,
+			filePath = "$outDir/onboarding_flow.gif",
+			videoOptions = RoboVideoOptions(fps = 15, settleTimeoutMillis = 800),
+		) {
+			delay(350)
+			composeRule.onNodeWithText("Continue with Google").performClick()
+			delay(400)
+			signedIn = true
+			delay(500)
+			composeRule.onNodeWithText("Compare top AI models").performClick()
+			delay(650)
+			chatState = chatState.copy(
+				pendingTurn = chatState.pendingTurn?.copy(
+					replyText = "Here is how Claude, GPT, and Gemini compare on complex architecture tasks.",
+				),
+			)
+			delay(450)
+		}
+		composeRule.onNodeWithText("Compare top AI models").assertDoesNotExist()
+		composeRule.onNodeWithText(
+			"Here is how Claude, GPT, and Gemini compare on complex architecture tasks.",
+		).assertIsDisplayed()
+	}
+
+	@OptIn(ExperimentalRoborazziApi::class)
+	@Test
+	fun addMcpServerFlowRecordsBottomSheetAndServerList() {
+		var state by mutableStateOf(McpServersUiState(isLoading = false))
+		composeRule.setContent {
+			AIChatTheme(darkTheme = true) {
+				McpServersScreenContent(
+					state = state,
+					onBack = {},
+					onRetry = {},
+					onOpenAddSheet = { state = state.copy(isAddSheetVisible = true, addError = null) },
+					onDismissAddSheet = { state = state.copy(isAddSheetVisible = false, addError = null) },
+					onUpdateAddForm = { name, url, transport, auth ->
+						state = state.copy(
+							addName = name,
+							addUrl = url,
+							addTransport = transport,
+							addAuthHeader = auth,
+							addError = null,
+						)
+					},
+					onAddServer = {
+						val created = McpServerDto(
+							id = "mcp-${state.servers.size + 1}",
+							name = state.addName.trim(),
+							url = state.addUrl.trim(),
+							transport = state.addTransport,
+							hasAuthHeader = state.addAuthHeader.trim().isNotEmpty(),
+							enabled = true,
+						)
+						state = state.copy(
+							servers = listOf(created) + state.servers,
+							isAddSheetVisible = false,
+							addError = null,
+							addName = "",
+							addUrl = "",
+							addAuthHeader = "",
+						)
+					},
+					onToggleServer = { id, enabled ->
+						state = state.copy(
+							servers = state.servers.map { if (it.id == id) it.copy(enabled = enabled) else it },
+						)
+					},
+					onDeleteServer = { id ->
+						state = state.copy(servers = state.servers.filterNot { it.id == id })
+					},
+					onDismissError = { state = state.copy(error = null) },
+				)
+			}
+		}
+		composeRule.waitForIdle()
+		recordScreenRoboVideo(
+			composeRule = composeRule,
+			filePath = "$outDir/add_mcp_server.gif",
+			videoOptions = RoboVideoOptions(fps = 15, settleTimeoutMillis = 800),
+		) {
+			delay(300)
+			composeRule.onNodeWithText("Add MCP server").performClick()
+			delay(400)
+			composeRule.onNodeWithText("Server name").performTextInput("Context7 Docs")
+			delay(250)
+			composeRule.onNodeWithText("Server URL").performTextInput("https://mcp.context7.com/mcp")
+			delay(250)
+			composeRule.onNodeWithText("Streamable HTTP").performClick()
+			delay(250)
+			composeRule.onNodeWithText("Connect server").performClick()
+			delay(500)
+		}
+		composeRule.onNodeWithText("Context7 Docs").assertIsDisplayed()
+		composeRule.onNodeWithText("https://mcp.context7.com/mcp").assertIsDisplayed()
+		composeRule.onRoot().captureRoboImage(filePath = "$outDir/mcp_servers_populated.png")
 	}
 }

@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation3.runtime.NavBackStack
@@ -13,6 +16,7 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.agentic.aichat.ui.chat.ChatScreen
 import com.agentic.aichat.ui.chatlist.ChatListScreen
+import com.agentic.aichat.ui.mcp.McpServersScreen
 import com.agentic.aichat.ui.paywall.PaywallScreen
 import com.agentic.aichat.ui.settings.SettingsScreen
 import com.agentic.aichat.ui.signin.SignInScreen
@@ -21,11 +25,30 @@ private fun NavBackStack<NavKey>.popSafely() {
 	if (size > 1) removeAt(size - 1)
 }
 
+private fun NavBackStack<NavKey>.resetTo(destination: AppNavKey) {
+	clear()
+	add(destination)
+}
+
 @Composable
 fun AppNavDisplay(
+	startSignedIn: Boolean,
 	modifier: Modifier = Modifier,
+	onScreenChanged: (String) -> Unit = {},
 ) {
-	val backStack = rememberNavBackStack(ChatDetail())
+	val backStack = rememberNavBackStack(if (startSignedIn) ChatDetail() else SignIn)
+	val currentOnScreenChanged by rememberUpdatedState(onScreenChanged)
+	val currentScreen = (backStack.lastOrNull() as? AppNavKey)?.screenName
+	LaunchedEffect(startSignedIn) {
+		if (!startSignedIn && backStack.lastOrNull() != SignIn) {
+			backStack.resetTo(SignIn)
+		}
+	}
+	LaunchedEffect(currentScreen) {
+		if (currentScreen != null) {
+			currentOnScreenChanged(currentScreen)
+		}
+	}
 
 	Surface(
 		modifier = modifier.fillMaxSize(),
@@ -40,10 +63,7 @@ fun AppNavDisplay(
 			entryProvider = entryProvider {
 				entry<SignIn> {
 					SignInScreen(
-						onSignInSuccess = {
-							backStack.clear()
-							backStack.add(ChatDetail())
-						},
+						onSignInSuccess = { backStack.resetTo(ChatDetail()) },
 					)
 				}
 				entry<ChatDetail> { key ->
@@ -51,7 +71,7 @@ fun AppNavDisplay(
 						chatId = key.chatId,
 						onOpenChatList = { backStack.add(ChatList) },
 						onOpenPaywall = { backStack.add(Paywall) },
-						onOpenSignIn = { backStack.add(SignIn) },
+						onOpenSignIn = { backStack.resetTo(SignIn) },
 						viewModel = hiltViewModel(key = key.chatId ?: "chat_new"),
 					)
 				}
@@ -67,10 +87,18 @@ fun AppNavDisplay(
 					SettingsScreen(
 						onBack = { backStack.popSafely() },
 						onOpenPaywall = { backStack.add(Paywall) },
-						onSignOut = {
-							backStack.clear()
-							backStack.add(SignIn)
+						onOpenMcpServers = {
+							if (backStack.lastOrNull() != McpServers) {
+								backStack.add(McpServers)
+							}
 						},
+						onSignOut = { backStack.resetTo(SignIn) },
+					)
+				}
+				entry<McpServers> {
+					McpServersScreen(
+						onBack = { backStack.popSafely() },
+						onOpenSignIn = { backStack.resetTo(SignIn) },
 					)
 				}
 				entry<Paywall> {
