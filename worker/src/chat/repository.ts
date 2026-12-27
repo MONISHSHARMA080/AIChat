@@ -1,8 +1,9 @@
 import { Context, Effect, Layer, Option, Schema } from "effect";
-import { FILE_COLUMNS, prepareInsertFileStatement, type FileRow } from "../files/storage.ts";
+import { FILE_COLUMNS, type FileRow } from "../files/storage.ts";
 import { D1 } from "../platform/d1.ts";
 import type { InternalError } from "../platform/errors.ts";
 
+const MAX_PENDING_FILE_IDS = 32;
 const CHAT_COLUMNS =
 	"id, userId, title, modelId, createdAt, updatedAt, lastMessageText, lastMessageAt";
 
@@ -43,8 +44,7 @@ export interface SaveChatTurnInput {
 	modelId: string;
 	preview: string;
 	at: number;
-	attachedFileIds: readonly string[];
-	generatedFiles: readonly FileRow[];
+	fileIds: readonly string[];
 }
 
 function makeListChats(d1: D1["Service"]) {
@@ -94,7 +94,8 @@ function makeGetChatFilesMetadata(d1: D1["Service"]) {
 		chatId: string,
 		pendingFileIds: readonly string[] = [],
 	) {
-		if (pendingFileIds.length === 0) {
+		const boundedPendingFileIds = [...new Set(pendingFileIds)].slice(0, MAX_PENDING_FILE_IDS);
+		if (boundedPendingFileIds.length === 0) {
 			const result = yield* d1.run("getChatFilesMetadata", (db) =>
 				db
 					.prepare(
@@ -105,13 +106,13 @@ function makeGetChatFilesMetadata(d1: D1["Service"]) {
 			);
 			return result.results;
 		}
-		const placeholders = pendingFileIds.map(() => "?").join(", ");
+		const placeholders = boundedPendingFileIds.map(() => "?").join(", ");
 		const result = yield* d1.run("getChatFilesMetadata", (db) =>
 			db
 				.prepare(
 					`SELECT ${FILE_COLUMNS} FROM files WHERE userId = ? AND (chatId = ? OR (chatId IS NULL AND id IN (${placeholders}))) ORDER BY createdAt DESC`,
 				)
-				.bind(userId, chatId, ...pendingFileIds)
+				.bind(userId, chatId, ...boundedPendingFileIds)
 				.all<FileRow>(),
 		);
 		return result.results;
@@ -135,11 +136,8 @@ function makeSaveChatTurn(d1: D1["Service"]) {
 						input.at,
 					),
 			];
-			for (const fileId of input.attachedFileIds) {
+			for (const fileId of new Set(input.fileIds)) {
 				statements.push(db.prepare(ATTACH_FILE_SQL).bind(input.chatId, fileId, input.userId));
-			}
-			for (const file of input.generatedFiles) {
-				statements.push(prepareInsertFileStatement(db, file));
 			}
 			return db.batch(statements);
 		});

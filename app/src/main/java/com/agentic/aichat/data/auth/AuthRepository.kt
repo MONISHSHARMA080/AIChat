@@ -41,6 +41,8 @@ class AuthRepository @Inject constructor(
 ) {
 	val isSignedIn: Boolean get() = firebaseAuth.currentUser != null
 
+	val currentUserId: String? get() = firebaseAuth.currentUser?.uid
+
 	suspend fun signInWithGoogle(activity: Activity): GoogleSignInResult {
 		if (BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank()) {
 			return GoogleSignInResult.Failed("Missing Google web client ID")
@@ -81,4 +83,8 @@ class AuthRepository @Inject constructor(
 	}
 
 	suspend fun syncUser(): Outcome<Unit, ChatError> = api.syncUser()
+
+	fun signOut() {
+		firebaseAuth.signOut()
+	}
 }

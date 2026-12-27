@@ -191,7 +191,6 @@ function createTextFileTool(context: ChatToolContext) {
 					const files = yield* FileStorage;
 					const generatedFile = yield* files.storeFile({
 						uid: context.uid,
-						chatId: context.chatId,
 						name,
 						mimeType,
 						fallbackMimeType: "text/plain",

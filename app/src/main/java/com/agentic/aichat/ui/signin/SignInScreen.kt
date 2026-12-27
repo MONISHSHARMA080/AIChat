@@ -57,7 +57,10 @@ fun SignInScreen(
 
 	LaunchedEffect(uiState) {
 		when (val state = uiState) {
-			SignInUiState.Success -> currentOnSignInSuccess()
+			SignInUiState.Success -> {
+				viewModel.consumeSuccess()
+				currentOnSignInSuccess()
+			}
 			is SignInUiState.Error -> {
 				log("Sign-in error: ${state.message}")
 				snackBarHostState.showSnackbar(state.message)

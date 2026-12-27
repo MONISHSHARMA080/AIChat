@@ -1,6 +1,5 @@
 package com.agentic.aichat.data.chat
 
-import androidx.core.net.toUri
 import com.agentic.aichat.data.Outcome
 import com.agentic.aichat.data.ai.RemoteMessagePartDto
 import com.agentic.aichat.data.ai.RemoteUiMessageDto
@@ -14,7 +13,6 @@ import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
-import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -254,7 +252,7 @@ private suspend fun processAgentFrame(
 		}
 	}
 	if (frame.done) {
-		if (frame.outcome == "aborted" || frame.outcome == "error") {
+		if (frame.outcome != null && frame.outcome != "completed") {
 			acc.terminalError = ChatError.ServiceUnavailable
 		}
 		acc.completed = true
@@ -267,7 +265,7 @@ internal fun mapRemoteMessages(
 	existingCreatedAtById: Map<String, Long>,
 	anchorTimeMs: Long,
 	json: Json,
-	filesDir: File,
+	cachedUriForId: (String) -> String,
 ): List<MessageEntity> {
 	var nextTime = anchorTimeMs
 	return remoteMessages.mapIndexed { index, message ->
@@ -282,7 +280,7 @@ internal fun mapRemoteMessages(
 		val content = message.parts
 			.filter { it.type == "text" && !it.text.isNullOrEmpty() }
 			.joinToString(separator = "") { it.text.orEmpty() }
-		val attachments = mapRemoteAttachments(message.parts, json, filesDir)
+		val attachments = mapRemoteAttachments(message.parts, json, cachedUriForId)
 		MessageEntity(
 			id = message.id,
 			chatId = chatId,
@@ -298,7 +296,7 @@ internal fun mapRemoteMessages(
 private fun mapRemoteAttachments(
 	parts: List<RemoteMessagePartDto>,
 	json: Json,
-	filesDir: File,
+	cachedUriForId: (String) -> String,
 ): List<ChatAttachment> = buildList {
 	for (part in parts) {
 		val attachment = when (part.type) {
@@ -309,9 +307,8 @@ private fun mapRemoteAttachments(
 				?.substringBefore('/')
 				?.takeIf(::isValidRemoteFileId)
 				?.let { remoteId ->
-					val cached = File(filesDir, remoteId).takeIf(File::exists)?.toUri()?.toString().orEmpty()
 					ChatAttachment(
-						uri = cached,
+						uri = cachedUriForId(remoteId),
 						name = part.filename ?: "file",
 						mimeType = part.mediaType ?: "application/octet-stream",
 						remoteId = remoteId,
@@ -320,8 +317,7 @@ private fun mapRemoteAttachments(
 				}
 			else -> decodeToolAttachment(json, part.output)?.let { file ->
 				val remoteId = file.remoteId ?: return@let null
-				val cached = File(filesDir, remoteId).takeIf(File::exists)?.toUri()?.toString().orEmpty()
-				file.copy(uri = cached)
+				file.copy(uri = cachedUriForId(remoteId))
 			}
 		}
 		if (attachment != null && none { it.remoteId != null && it.remoteId == attachment.remoteId }) {

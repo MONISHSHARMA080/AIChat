@@ -9,6 +9,7 @@ plugins {
 	alias(libs.plugins.hilt)
 	alias(libs.plugins.google.services)
 	alias(libs.plugins.detekt)
+	alias(libs.plugins.roborazzi)
 }
 
 val localProperties = Properties()
@@ -73,6 +74,14 @@ android {
 		abortOnError = true
 		checkDependencies = false
 		error += setOf("NewApi", "ObsoleteSdkInt", "UnusedIds", "UnusedResources")
+	}
+	testOptions {
+		unitTests {
+			isIncludeAndroidResources = true
+			all {
+				it.systemProperties["robolectric.pixelCopyRenderMode"] = "hardware"
+			}
+		}
 	}
 }
 
@@ -354,6 +363,13 @@ dependencies {
 	detektPlugins(libs.detekt.ktlint)
 	testImplementation(libs.junit)
 	testImplementation(libs.kotlinx.coroutines.test)
+	testImplementation(platform(libs.androidx.compose.bom))
+	testImplementation(libs.androidx.compose.ui.test.junit4)
+	testImplementation(libs.androidx.junit)
+	testImplementation(libs.robolectric)
+	testImplementation(libs.roborazzi)
+	testImplementation(libs.roborazzi.compose)
+	testImplementation(libs.okhttp.mockwebserver3)
 	androidTestImplementation(platform(libs.androidx.compose.bom))
 	androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 	androidTestImplementation(libs.androidx.espresso.core)

@@ -432,8 +432,9 @@ export class ChatAgent extends AIChatAgent<Env> {
 						modelId: turn.modelId,
 						preview,
 						at,
-						attachedFileIds: turn.attachedFileIds,
-						generatedFiles: turn.generatedFiles,
+						fileIds: [
+							...new Set([...turn.attachedFileIds, ...turn.generatedFiles.map((file) => file.id)]),
+						],
 					})
 					.pipe(
 						Effect.onError((cause) =>
