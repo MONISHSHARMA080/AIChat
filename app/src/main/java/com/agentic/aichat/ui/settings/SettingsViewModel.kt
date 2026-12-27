@@ -50,6 +50,7 @@ class SettingsViewModel @Inject constructor(
 		_uiState.update { it.copy(isSigningOut = true) }
 		viewModelScope.launch {
 			withContext(NonCancellable) {
+				analytics.capture("signed_out")
 				authRepository.signOut()
 				analytics.syncUser(null)
 				chatRepository.clearLocalData()

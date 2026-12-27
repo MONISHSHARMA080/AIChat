@@ -206,7 +206,8 @@ internal fun ChatScreenContent(
 		delay(4_500)
 		currentOnClearError(toast.id)
 	}
-	LaunchedEffect(messages.size, pendingTurn?.request?.localKey) {
+	val hasStreamingReply = pendingTurn != null && (pendingTurn.replyText.isNotEmpty() || pendingTurn.replyFiles.isNotEmpty())
+	LaunchedEffect(messages.size, pendingTurn?.request?.localKey, hasStreamingReply) {
 		if (messages.isNotEmpty() || pendingTurn != null) listState.animateScrollToItem(0)
 	}
 	val bottomClearance = maxOf(

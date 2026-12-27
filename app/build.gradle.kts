@@ -25,6 +25,7 @@ val revenueCatPublicSdkKeyDebug: String = buildConfigValue("revenuecat.public.sd
 val revenueCatPublicSdkKeyRelease: String = System.getenv("REVENUECAT_PUBLIC_SDK_KEY") ?: ""
 val postHogApiKeyDebug: String = buildConfigValue("posthog.api.key", "POSTHOG_API_KEY")
 val postHogApiKeyRelease: String = System.getenv("POSTHOG_API_KEY") ?: ""
+val skipPostHogRelease: Boolean = project.findProperty("skipPostHog")?.toString() == "true"
 val postHogHost: String = buildConfigValue("posthog.host", "POSTHOG_HOST").ifBlank { "https://us.i.posthog.com" }
 val privacyPolicyUrl: String = buildConfigValue("privacy.policy.url", "PRIVACY_POLICY_URL")
 val termsOfServiceUrl: String = buildConfigValue("terms.of.service.url", "TERMS_OF_SERVICE_URL")
@@ -54,6 +55,7 @@ android {
 		buildConfigField("String", "REVENUECAT_PUBLIC_SDK_KEY", "\"$revenueCatPublicSdkKeyDebug\"")
 		buildConfigField("String", "POSTHOG_API_KEY", "\"$postHogApiKeyDebug\"")
 		buildConfigField("String", "POSTHOG_HOST", "\"$postHogHost\"")
+		buildConfigField("boolean", "SKIP_POSTHOG", "true")
 		buildConfigField("String", "PRIVACY_POLICY_URL", "\"$privacyPolicyUrl\"")
 		buildConfigField("String", "TERMS_OF_SERVICE_URL", "\"$termsOfServiceUrl\"")
 	}
@@ -62,11 +64,13 @@ android {
 		debug {
 			buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrlDebug\"")
 			buildConfigField("String", "REVENUECAT_PUBLIC_SDK_KEY", "\"$revenueCatPublicSdkKeyDebug\"")
+			buildConfigField("boolean", "SKIP_POSTHOG", "true")
 		}
 		release {
 			buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrlRelease\"")
 			buildConfigField("String", "REVENUECAT_PUBLIC_SDK_KEY", "\"$revenueCatPublicSdkKeyRelease\"")
 			buildConfigField("String", "POSTHOG_API_KEY", "\"$postHogApiKeyRelease\"")
+			buildConfigField("boolean", "SKIP_POSTHOG", skipPostHogRelease.toString())
 			optimization {
 				enable = false
 			}

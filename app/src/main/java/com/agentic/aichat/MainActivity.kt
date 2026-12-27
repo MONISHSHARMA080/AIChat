@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
 				AppNavDisplay(
 					startSignedIn = startSignedIn,
 					onScreenChanged = analyticsTracker::screen,
+					onTrackEvent = analyticsTracker::capture,
 				)
 			}
 		}
