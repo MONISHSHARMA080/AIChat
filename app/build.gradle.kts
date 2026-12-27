@@ -23,6 +23,11 @@ fun buildConfigValue(localKey: String, envKey: String): String =
 val googleWebClientId: String = buildConfigValue("google.web.client.id", "GOOGLE_WEB_CLIENT_ID")
 val revenueCatPublicSdkKeyDebug: String = buildConfigValue("revenuecat.public.sdk.key", "REVENUECAT_PUBLIC_SDK_KEY")
 val revenueCatPublicSdkKeyRelease: String = System.getenv("REVENUECAT_PUBLIC_SDK_KEY") ?: ""
+val postHogApiKeyDebug: String = buildConfigValue("posthog.api.key", "POSTHOG_API_KEY")
+val postHogApiKeyRelease: String = System.getenv("POSTHOG_API_KEY") ?: ""
+val postHogHost: String = buildConfigValue("posthog.host", "POSTHOG_HOST").ifBlank { "https://us.i.posthog.com" }
+val privacyPolicyUrl: String = buildConfigValue("privacy.policy.url", "PRIVACY_POLICY_URL")
+val termsOfServiceUrl: String = buildConfigValue("terms.of.service.url", "TERMS_OF_SERVICE_URL")
 fun normalizeBaseUrl(url: String): String = url.trim().let { if (it.endsWith("/")) it else "$it/" }
 val backendBaseUrlDebug: String = normalizeBaseUrl(
 	buildConfigValue("backend.base.url", "BACKEND_BASE_URL").ifBlank { "http://10.0.2.2:5173/" }
@@ -47,6 +52,10 @@ android {
 		testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 		buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
 		buildConfigField("String", "REVENUECAT_PUBLIC_SDK_KEY", "\"$revenueCatPublicSdkKeyDebug\"")
+		buildConfigField("String", "POSTHOG_API_KEY", "\"$postHogApiKeyDebug\"")
+		buildConfigField("String", "POSTHOG_HOST", "\"$postHogHost\"")
+		buildConfigField("String", "PRIVACY_POLICY_URL", "\"$privacyPolicyUrl\"")
+		buildConfigField("String", "TERMS_OF_SERVICE_URL", "\"$termsOfServiceUrl\"")
 	}
 
 	buildTypes {
@@ -57,6 +66,7 @@ android {
 		release {
 			buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrlRelease\"")
 			buildConfigField("String", "REVENUECAT_PUBLIC_SDK_KEY", "\"$revenueCatPublicSdkKeyRelease\"")
+			buildConfigField("String", "POSTHOG_API_KEY", "\"$postHogApiKeyRelease\"")
 			optimization {
 				enable = false
 			}
@@ -327,6 +337,7 @@ dependencies {
 	implementation(libs.androidx.navigation3.ui)
 	implementation(libs.androidx.room3.runtime)
 	implementation(libs.revenuecat.purchases)
+	implementation(libs.posthog.android)
 	implementation(libs.androidx.play.review)
 	implementation(libs.androidx.play.review.ktx)
 	implementation(libs.androidx.compose.ui)

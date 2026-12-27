@@ -59,10 +59,16 @@ data class PendingTurn(
 	val savedUserMessageId: String? = null,
 )
 
+enum class SendSource(val analyticsValue: String) {
+	COMPOSER("composer"),
+	STARTER_PROMPT("starter_prompt"),
+}
+
 data class SendRequest(
 	val localKey: String,
 	val text: String,
 	val modelId: String,
 	val reasoning: String? = null,
 	val attachments: List<ChatAttachment> = emptyList(),
+	val source: SendSource = SendSource.COMPOSER,
 )

@@ -2,6 +2,7 @@ package com.agentic.aichat
 
 import android.app.Application
 import android.content.pm.ApplicationInfo
+import com.agentic.aichat.data.analytics.AnalyticsTracker
 import com.agentic.aichat.util.log
 import com.google.firebase.auth.FirebaseAuth
 import com.revenuecat.purchases.CustomerInfo
@@ -19,8 +20,13 @@ class AiChatApplication : Application() {
 	@Inject
 	lateinit var firebaseAuth: FirebaseAuth
 
+	@Inject
+	lateinit var analyticsTracker: AnalyticsTracker
+
 	override fun onCreate() {
 		super.onCreate()
+		analyticsTracker.setup(this)
+		analyticsTracker.syncUser(firebaseAuth.currentUser?.uid)
 		if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
 			Purchases.logLevel = LogLevel.DEBUG
 		}
@@ -28,7 +34,9 @@ class AiChatApplication : Application() {
 			PurchasesConfiguration.Builder(this, BuildConfig.REVENUECAT_PUBLIC_SDK_KEY).build()
 		)
 		firebaseAuth.addAuthStateListener { auth ->
-			syncRevenueCatUser(auth.currentUser?.uid)
+			val uid = auth.currentUser?.uid
+			syncRevenueCatUser(uid)
+			analyticsTracker.syncUser(uid)
 		}
 	}
 
