@@ -7,9 +7,9 @@ const MAX_PENDING_FILE_IDS = 32;
 const CHAT_COLUMNS =
 	"id, userId, title, modelId, createdAt, updatedAt, lastMessageText, lastMessageAt";
 
-const UPSERT_CHAT_SQL = `INSERT INTO chats (${CHAT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET modelId = excluded.modelId, lastMessageText = excluded.lastMessageText, lastMessageAt = excluded.lastMessageAt, updatedAt = excluded.updatedAt WHERE chats.userId = excluded.userId`;
+const UPSERT_CHAT_SQL = `INSERT INTO chats (${CHAT_COLUMNS}) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users WHERE uid = ? AND deleted_at IS NOT NULL) ON CONFLICT(id) DO UPDATE SET modelId = excluded.modelId, lastMessageText = excluded.lastMessageText, lastMessageAt = excluded.lastMessageAt, updatedAt = excluded.updatedAt WHERE chats.userId = excluded.userId AND chats.deletedAt IS NULL`;
 const ATTACH_FILE_SQL =
-	"UPDATE files SET chatId = ? WHERE id = ? AND userId = ? AND chatId IS NULL";
+	"UPDATE files SET chatId = ? WHERE id = ? AND userId = ? AND chatId IS NULL AND deletedAt IS NULL AND EXISTS (SELECT 1 FROM chats WHERE id = ? AND userId = ? AND deletedAt IS NULL)";
 
 export const chatIdSchema = Schema.Trim.check(
 	Schema.isMinLength(1),
@@ -60,7 +60,7 @@ function makeListChats(d1: D1["Service"]) {
 					db
 						.prepare(
 							`SELECT ${CHAT_COLUMNS} FROM chats
-         WHERE userId = ?
+         WHERE userId = ? AND deletedAt IS NULL
          ORDER BY updatedAt DESC, id DESC
          LIMIT ?`,
 						)
@@ -69,7 +69,7 @@ function makeListChats(d1: D1["Service"]) {
 					db
 						.prepare(
 							`SELECT ${CHAT_COLUMNS} FROM chats
-         WHERE userId = ? AND (updatedAt < ? OR (updatedAt = ? AND id < ?))
+         WHERE userId = ? AND deletedAt IS NULL AND (updatedAt < ? OR (updatedAt = ? AND id < ?))
          ORDER BY updatedAt DESC, id DESC
          LIMIT ?`,
 						)
@@ -99,7 +99,7 @@ function makeGetChatFilesMetadata(d1: D1["Service"]) {
 			const result = yield* d1.run("getChatFilesMetadata", (db) =>
 				db
 					.prepare(
-						`SELECT ${FILE_COLUMNS} FROM files WHERE chatId = ? AND userId = ? ORDER BY createdAt DESC`,
+						`SELECT ${FILE_COLUMNS} FROM files WHERE chatId = ? AND userId = ? AND deletedAt IS NULL ORDER BY createdAt DESC`,
 					)
 					.bind(chatId, userId)
 					.all<FileRow>(),
@@ -110,7 +110,7 @@ function makeGetChatFilesMetadata(d1: D1["Service"]) {
 		const result = yield* d1.run("getChatFilesMetadata", (db) =>
 			db
 				.prepare(
-					`SELECT ${FILE_COLUMNS} FROM files WHERE userId = ? AND (chatId = ? OR (chatId IS NULL AND id IN (${placeholders}))) ORDER BY createdAt DESC`,
+					`SELECT ${FILE_COLUMNS} FROM files WHERE userId = ? AND deletedAt IS NULL AND (chatId = ? OR (chatId IS NULL AND id IN (${placeholders}))) ORDER BY createdAt DESC`,
 				)
 				.bind(userId, chatId, ...boundedPendingFileIds)
 				.all<FileRow>(),
@@ -134,10 +134,15 @@ function makeSaveChatTurn(d1: D1["Service"]) {
 						input.at,
 						input.preview,
 						input.at,
+						input.userId,
 					),
 			];
 			for (const fileId of new Set(input.fileIds)) {
-				statements.push(db.prepare(ATTACH_FILE_SQL).bind(input.chatId, fileId, input.userId));
+				statements.push(
+					db
+						.prepare(ATTACH_FILE_SQL)
+						.bind(input.chatId, fileId, input.userId, input.chatId, input.userId),
+				);
 			}
 			return db.batch(statements);
 		});
@@ -180,7 +185,9 @@ export class ChatRepository extends Context.Service<
 			) {
 				const row = yield* d1.run("getChatById", (db) =>
 					db
-						.prepare(`SELECT ${CHAT_COLUMNS} FROM chats WHERE id = ? AND userId = ? LIMIT 1`)
+						.prepare(
+							`SELECT ${CHAT_COLUMNS} FROM chats WHERE id = ? AND userId = ? AND deletedAt IS NULL LIMIT 1`,
+						)
 						.bind(chatId, userId)
 						.first<ChatRow>(),
 				);
@@ -195,7 +202,7 @@ export class ChatRepository extends Context.Service<
 				const row = yield* d1.run("getChatFileById", (db) =>
 					db
 						.prepare(
-							`SELECT ${FILE_COLUMNS} FROM files WHERE id = ? AND userId = ? AND (chatId = ? OR chatId IS NULL) LIMIT 1`,
+							`SELECT ${FILE_COLUMNS} FROM files WHERE id = ? AND userId = ? AND deletedAt IS NULL AND (chatId = ? OR chatId IS NULL) LIMIT 1`,
 						)
 						.bind(fileId, userId, chatId)
 						.first<FileRow>(),

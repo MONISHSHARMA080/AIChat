@@ -16,7 +16,7 @@ import {
 	handleToggleMcpServerRequest,
 } from "./mcp/handlers.ts";
 import { ModelCatalogService } from "./models/catalog.ts";
-import { MethodNotAllowedError, NotFoundError } from "./platform/errors.ts";
+import { MethodNotAllowedError, NotFoundError, UnauthenticatedError } from "./platform/errors.ts";
 import { runWorkerEffect } from "./platform/runtime.ts";
 
 export { Sandbox } from "@cloudflare/sandbox";
@@ -41,13 +41,21 @@ const routeRequest = Effect.fn("routeRequest")(function* (request: Request) {
 
 	const auth = yield* FirebaseAuth;
 	const user = yield* auth.authenticateRequest(request);
+	const users = yield* UserRepository;
+
+	if (pathname === "/auth/delete") {
+		yield* assertMethod(request, "POST");
+		return Response.json(yield* users.softDeleteUser(user));
+	}
+	if (pathname === "/auth/sync") {
+		yield* assertMethod(request, "POST");
+		return Response.json(yield* users.upsertUser(user));
+	}
+	if (yield* users.isDeleted(user.uid)) {
+		return yield* new UnauthenticatedError({ message: "account deleted" });
+	}
 
 	switch (pathname) {
-		case "/auth/sync": {
-			yield* assertMethod(request, "POST");
-			const users = yield* UserRepository;
-			return Response.json(yield* users.upsertUser(user));
-		}
 		case "/usage": {
 			yield* assertMethod(request, "GET");
 			const billing = yield* Billing;

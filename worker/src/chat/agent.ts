@@ -21,6 +21,7 @@ import {
 	type UIMessageChunk,
 } from "ai";
 import { Cause, DateTime, Effect, Exit, ManagedRuntime, Option, Predicate, Schema } from "effect";
+import { UserRepository } from "../auth/users.ts";
 import { Billing, extractStepCostUsd } from "../billing/revenuecat.ts";
 import { extractFileIdFromUrl, FileStorage, type FileRow } from "../files/storage.ts";
 import { makeAppLayer, type AppServices } from "../layers.ts";
@@ -32,6 +33,7 @@ import {
 	InvalidArgumentError,
 	isAppError,
 	ResourceExhaustedError,
+	UnauthenticatedError,
 	UnavailableError,
 	type AppError,
 } from "../platform/errors.ts";
@@ -122,6 +124,10 @@ const prepareChatTurn = Effect.fn("ChatAgent.prepareTurn")(function* (
 	body: unknown,
 	currentMessages: readonly UIMessage[],
 ) {
+	const users = yield* UserRepository;
+	if (yield* users.isDeleted(uid)) {
+		return yield* new UnauthenticatedError({ message: "account deleted" });
+	}
 	const parsedBody = yield* decodeChatRequestBody(body).pipe(
 		Effect.mapError((error) => new InvalidArgumentError({ message: error.message })),
 	);
