@@ -3,6 +3,8 @@ package com.agentic.aichat.ui.chatlist
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.agentic.aichat.data.Outcome
+import com.agentic.aichat.data.ai.ModelDto
+import com.agentic.aichat.data.ai.ModelsRepository
 import com.agentic.aichat.data.auth.AuthRepository
 import com.agentic.aichat.data.chat.ChatRepository
 import com.agentic.aichat.data.chat.db.entity.ChatEntity
@@ -12,18 +14,35 @@ import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+data class ChatListUiState(
+	val chats: List<ChatEntity> = emptyList(),
+	val modelsById: Map<String, ModelDto> = emptyMap(),
+	val isLoaded: Boolean = false,
+)
 
 @HiltViewModel
 class ChatListViewModel @Inject constructor(
 	private val chatRepository: ChatRepository,
+	private val modelsRepository: ModelsRepository,
 	private val authRepository: AuthRepository,
 ) : ViewModel() {
-	val chats: StateFlow<List<ChatEntity>> = chatRepository.observeChats().stateIn(
+	val uiState: StateFlow<ChatListUiState> = combine(
+		chatRepository.observeChats(),
+		modelsRepository.observeModels(),
+	) { chats, models ->
+		ChatListUiState(
+			chats = chats,
+			modelsById = models.associateBy { it.id },
+			isLoaded = true,
+		)
+	}.stateIn(
 		scope = viewModelScope,
 		started = SharingStarted.WhileSubscribed(5_000),
-		initialValue = emptyList(),
+		initialValue = ChatListUiState(),
 	)
 
 	private var refreshJob: Job? = null

@@ -39,6 +39,7 @@ class ChatViewModel @Inject constructor(
 	private var syncMessagesJob: Job? = null
 	private var refreshModelsJob: Job? = null
 	private var previewJob: Job? = null
+	private var nextEventId = 1L
 
 	init {
 		viewModelScope.launch {
@@ -85,7 +86,8 @@ class ChatViewModel @Inject constructor(
 				loadingFiles = emptySet(),
 				failedFiles = emptySet(),
 				filePreview = null,
-				errorMessage = null,
+				errorToast = null,
+				restoredDraft = null,
 				newChatModelId = if (chatId != null) null else it.newChatModelId,
 			)
 		}
@@ -107,10 +109,17 @@ class ChatViewModel @Inject constructor(
 		val trimmedRequest = request.copy(text = request.text.trim())
 		if (trimmedRequest.text.isEmpty() && trimmedRequest.attachments.isEmpty()) return
 		if (!authRepository.isSignedIn) {
-			_uiState.update { it.copy(isSignInVisible = true) }
+			val draftId = nextEventId++
+			_uiState.update {
+				it.copy(
+					pendingTurn = null,
+					restoredDraft = RestoredDraft(draftId, trimmedRequest.text),
+					isSignInVisible = true,
+				)
+			}
 			return
 		}
-		_uiState.update { it.copy(pendingTurn = PendingTurn(trimmedRequest), errorMessage = null) }
+		_uiState.update { it.copy(pendingTurn = PendingTurn(trimmedRequest), errorToast = null) }
 		sendJob = viewModelScope.launch {
 			chatRepository.sendMessage(
 				chatId = activeChatId.value,
@@ -140,22 +149,17 @@ class ChatViewModel @Inject constructor(
 					}
 					is SendMessageEvent.Failed -> {
 						log("send failed: ${event.error}")
-						_uiState.update { it.applySendFailure(event.error) }
+						_uiState.update { it.applySendFailure(trimmedRequest, event.error) { nextEventId++ } }
 					}
 				}
 			}
 		}
 	}
 
-	fun retryFailedMessage() {
-		val currentState = _uiState.value
-		val failedTurn = currentState.pendingTurn?.takeIf { it.isFailed } ?: return
-		val currentModelId = currentState.chat?.modelId
-			?: currentState.newChatModelId
-			?: currentState.defaultModels.firstOrNull()?.id
-			?: currentState.models.firstOrNull()?.id
-			?: failedTurn.request.modelId
-		sendMessage(failedTurn.request.copy(modelId = currentModelId))
+	fun consumeRestoredDraft(id: Long) {
+		_uiState.update { current ->
+			if (current.restoredDraft?.id == id) current.copy(restoredDraft = null) else current
+		}
 	}
 
 	fun selectModel(modelId: String) {
@@ -252,8 +256,10 @@ class ChatViewModel @Inject constructor(
 		_uiState.update { it.copy(filePreview = null) }
 	}
 
-	fun dismissError() {
-		_uiState.update { it.copy(errorMessage = null) }
+	fun dismissError(id: Long) {
+		_uiState.update { current ->
+			if (current.errorToast?.id == id) current.copy(errorToast = null) else current
+		}
 	}
 
 	fun dismissNavigationPrompt() {
@@ -261,17 +267,24 @@ class ChatViewModel @Inject constructor(
 	}
 }
 
-private fun ChatUiState.applySendFailure(error: ChatError): ChatUiState {
-	val failedState = copy(pendingTurn = pendingTurn?.copy(isFailed = true))
+private fun ChatUiState.applySendFailure(
+	request: SendRequest,
+	error: ChatError,
+	nextId: () -> Long,
+): ChatUiState {
+	val cleared = copy(
+		pendingTurn = null,
+		restoredDraft = RestoredDraft(nextId(), request.text),
+	)
 	return when (error) {
-		ChatError.OutOfCredits -> failedState.copy(isPaywallVisible = true)
-		ChatError.Unauthorized -> failedState.copy(isSignInVisible = true)
+		ChatError.OutOfCredits -> cleared.copy(isPaywallVisible = true)
+		ChatError.Unauthorized -> cleared.copy(isSignInVisible = true)
 		ChatError.ServiceUnavailable ->
-			failedState.copy(errorMessage = "Couldn't reach the chat service. Please try again.")
+			cleared.copy(errorToast = ChatErrorToast(nextId(), "Couldn't reach the chat service. Please try again."))
 		is ChatError.AttachmentUnreadable ->
-			failedState.copy(errorMessage = "Couldn't read ${error.name}.")
+			cleared.copy(errorToast = ChatErrorToast(nextId(), "Couldn't read ${error.name}."))
 		is ChatError.Rejected ->
-			failedState.copy(errorMessage = error.detail ?: "That request was rejected.")
+			cleared.copy(errorToast = ChatErrorToast(nextId(), error.detail ?: "That request was rejected."))
 	}
 }
 

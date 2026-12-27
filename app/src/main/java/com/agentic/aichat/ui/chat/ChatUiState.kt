@@ -19,6 +19,16 @@ data class FilePreviewState(
 	val shareUri: String? = null,
 )
 
+data class RestoredDraft(
+	val id: Long,
+	val text: String,
+)
+
+data class ChatErrorToast(
+	val id: Long,
+	val message: String,
+)
+
 data class ChatUiState(
 	val models: List<ModelDto> = emptyList(),
 	val isLoadingModels: Boolean = true,
@@ -31,21 +41,21 @@ data class ChatUiState(
 	val loadingFiles: Set<String> = emptySet(),
 	val failedFiles: Set<String> = emptySet(),
 	val filePreview: FilePreviewState? = null,
-	val errorMessage: String? = null,
+	val errorToast: ChatErrorToast? = null,
+	val restoredDraft: RestoredDraft? = null,
 	val isPaywallVisible: Boolean = false,
 	val isSignInVisible: Boolean = false,
 ) {
 	val defaultModels: List<ModelDto>
 		get() = models.filter { it.defaultRank != null }.sortedBy { it.defaultRank }
 
-	val isSending: Boolean get() = pendingTurn?.isFailed == false
+	val isSending: Boolean get() = pendingTurn != null
 }
 
 data class PendingTurn(
 	val request: SendRequest,
 	val replyText: String = "",
 	val replyFiles: List<ChatAttachment> = emptyList(),
-	val isFailed: Boolean = false,
 	val savedUserMessageId: String? = null,
 )
 
