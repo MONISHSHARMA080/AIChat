@@ -63,7 +63,7 @@ export default defineConfig({
 				},
 			},
 			{
-				files: ["src/chat/repository.ts", "src/chat/sandbox.ts"],
+				files: ["src/chat/repository.ts"],
 				rules: {
 					"no-restricted-imports": [
 						"error",
@@ -78,7 +78,7 @@ export default defineConfig({
 										"../platform/runtime.ts",
 									],
 									message:
-										"Chat repository and sandbox must not import handlers, tools, agent, runtime, or src/index.ts.",
+										"Chat repository must not import handlers, tools, agent, runtime, or src/index.ts.",
 								},
 							],
 						},

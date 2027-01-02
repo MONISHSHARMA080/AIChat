@@ -1,0 +1,400 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*.*.*"
+    paths-ignore:
+      - "**.md"
+      - ".agents/**"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional custom tag (e.g. v1.0.0; leave blank to auto-generate v<latest-git-tag>-build.<run_number>)"
+        required: false
+        default: ""
+      deploy_worker:
+        description: "Deploy Cloudflare Worker"
+        type: boolean
+        default: true
+      build_android:
+        description: "Build & publish Android GitHub Release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      worker: ${{ steps.detect.outputs.worker }}
+      android: ${{ steps.detect.outputs.android }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Detect changed targets
+        id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          INPUT_WORKER: ${{ inputs.deploy_worker }}
+          INPUT_ANDROID: ${{ inputs.build_android }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "worker=${INPUT_WORKER:-true}" >> "$GITHUB_OUTPUT"
+            echo "android=${INPUT_ANDROID:-true}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "worker=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "worker=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED=$(git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA" 2>/dev/null || git diff --name-only HEAD~1 HEAD)
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          if echo "$CHANGED" | grep -qE '^(worker/|\.github/workflows/release\.yml$)'; then
+            echo "worker=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "worker=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if echo "$CHANGED" | grep -qvE '^worker/'; then
+            echo "android=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "android=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy-worker:
+    name: Deploy Cloudflare Worker
+    needs: changes
+    if: needs.changes.outputs.worker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: worker/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run worker checks
+        run: npm run check
+
+      - name: Apply D1 migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CI: "true"
+        run: |
+          set -euo pipefail
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::Missing required repository secret: CLOUDFLARE_API_TOKEN"
+            exit 1
+          fi
+          npx cf d1 migrations apply 2969fde3-490f-4cd4-a63a-5857cbbfe6df
+
+      - name: Deploy worker to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          REVENUECAT_SECRET_API_KEY: ${{ secrets.REVENUECAT_SECRET_API_KEY }}
+          REVENUECAT_PROJECT_ID: ${{ secrets.REVENUECAT_PROJECT_ID }}
+          CI: "true"
+        run: |
+          set -euo pipefail
+          SECRETS_FILE="${{ runner.temp }}/worker.secrets"
+          : > "$SECRETS_FILE"
+          chmod 600 "$SECRETS_FILE"
+          for key in AI_GATEWAY_API_KEY REVENUECAT_SECRET_API_KEY REVENUECAT_PROJECT_ID; do
+            if [ -n "${!key}" ]; then
+              printf '%s=%s\n' "$key" "${!key}" >> "$SECRETS_FILE"
+            fi
+          done
+
+          if [ -s "$SECRETS_FILE" ]; then
+            npx cf deploy --secrets-file "$SECRETS_FILE"
+          else
+            npx cf deploy
+          fi
+          rm -f "$SECRETS_FILE"
+
+      - name: Verify live health endpoint
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 10); do
+            if curl -fsS https://aichat-worker.ai-chat-application.workers.dev/health | grep -q '"ok"'; then
+              echo "Worker health check passed."
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::Worker health check failed after deploy."
+          exit 1
+
+  android-quality:
+    name: Android Detekt & Lint
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Android & Gradle
+        uses: ./.github/actions/setup-android-gradle
+        with:
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+          google-services-json: ${{ secrets.GOOGLE_SERVICES_JSON }}
+
+      - name: Run Detekt & Android Lint
+        run: ./gradlew :app:detekt :app:lintDebug --continue --stacktrace
+
+      - name: Upload quality reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-quality-reports
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            app/build/reports/detekt/
+            app/build/reports/lint-results-debug.*
+
+  android-tests:
+    name: Android Unit Tests
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Android & Gradle
+        uses: ./.github/actions/setup-android-gradle
+        with:
+          cache-robolectric: "true"
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+          google-services-json: ${{ secrets.GOOGLE_SERVICES_JSON }}
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest -Drobolectric.offline=false --stacktrace
+
+      - name: Upload unit test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-unit-test-reports
+          retention-days: 7
+          if-no-files-found: ignore
+          path: app/build/reports/tests/testDebugUnitTest/
+
+  android-build:
+    name: Build Android Release (APK & AAB)
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve & validate release tag
+        id: meta
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_RELEASE_TAG" ]; then
+            TAG="$INPUT_RELEASE_TAG"
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "::error::Release '$TAG' already exists. Choose a new tag instead of overwriting an existing release."
+              exit 1
+            fi
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME"
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "::error::Release '$TAG' already exists."
+              exit 1
+            fi
+          else
+            LATEST_TAG=$(git describe --tags --abbrev=0 --match 'v*.*.*' 2>/dev/null || true)
+            BASE_VERSION="${LATEST_TAG#v}"
+            BASE_VERSION="${BASE_VERSION%%-build.*}"
+            TAG="v${BASE_VERSION:-0.1.0}-build.${GITHUB_RUN_NUMBER}"
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              TAG="${TAG}-r${GITHUB_RUN_ATTEMPT}"
+            fi
+          fi
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: $TAG"
+
+      - name: Set up Android & Gradle
+        uses: ./.github/actions/setup-android-gradle
+        with:
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+          google-services-json: ${{ secrets.GOOGLE_SERVICES_JSON }}
+
+      - name: Decode & verify release keystore
+        id: keystore
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::KEYSTORE_BASE64 is not set; building unsigned release APK/AAB."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for secret_name in KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!secret_name}" ]; then
+              echo "::error::KEYSTORE_BASE64 is set but missing required secret: $secret_name"
+              exit 1
+            fi
+          done
+          KEYSTORE_PATH="${{ runner.temp }}/release.keystore"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" > /dev/null
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+          echo "Keystore decoded and verified."
+
+      - name: Build release APK & AAB
+        env:
+          KEYSTORE_FILE: ${{ steps.keystore.outputs.keystore_path }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+          REVENUECAT_PUBLIC_SDK_KEY: ${{ secrets.REVENUECAT_PUBLIC_SDK_KEY }}
+          POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+          PRIVACY_POLICY_URL: ${{ secrets.PRIVACY_POLICY_URL }}
+          TERMS_OF_SERVICE_URL: ${{ secrets.TERMS_OF_SERVICE_URL }}
+          BACKEND_BASE_URL: ${{ secrets.BACKEND_BASE_URL || 'https://aichat-worker.ai-chat-application.workers.dev/' }}
+        run: ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace
+
+      - name: Verify & collect release artifacts
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          IS_SIGNED: ${{ steps.keystore.outputs.signed }}
+        run: |
+          set -euo pipefail
+          if [ "$IS_SIGNED" = "true" ]; then
+            APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          else
+            APK_SRC="app/build/outputs/apk/release/app-release-unsigned.apk"
+          fi
+          AAB_SRC="app/build/outputs/bundle/release/app-release.aab"
+          MAPPING_SRC="app/build/outputs/mapping/release/mapping.txt"
+
+          test -s "$APK_SRC"
+          test -s "$AAB_SRC"
+
+          if [ "$IS_SIGNED" = "true" ]; then
+            BUILD_TOOLS=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools"/* | sort -V | tail -n 1)
+            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK_SRC"
+            "$BUILD_TOOLS/zipalign" -c -v 4 "$APK_SRC" > /dev/null
+          fi
+
+          DIST_DIR="$PWD/dist"
+          mkdir -p "$DIST_DIR"
+          cp "$APK_SRC" "$DIST_DIR/AIChat-${RELEASE_TAG}.apk"
+          cp "$AAB_SRC" "$DIST_DIR/AIChat-${RELEASE_TAG}.aab"
+          if [ -s "$MAPPING_SRC" ]; then
+            cp "$MAPPING_SRC" "$DIST_DIR/AIChat-${RELEASE_TAG}-mapping.txt"
+          fi
+
+          (
+            cd "$DIST_DIR"
+            sha256sum "AIChat-${RELEASE_TAG}.apk" > "AIChat-${RELEASE_TAG}.apk.sha256"
+            cat "AIChat-${RELEASE_TAG}.apk.sha256"
+          )
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: aichat-release-${{ steps.meta.outputs.release_tag }}
+          retention-days: 30
+          if-no-files-found: error
+          path: dist/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [changes, android-quality, android-tests, android-build]
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: aichat-release-${{ needs.android-build.outputs.release_tag }}
+          path: dist
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.android-build.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          set -- "$RELEASE_TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "AIChat ${RELEASE_TAG}" \
+            --generate-notes \
+            --latest
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            set -- "$@" --target "$GITHUB_SHA"
+          fi
+          gh release create "$@"

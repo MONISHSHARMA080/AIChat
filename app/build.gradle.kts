@@ -38,7 +38,7 @@ val backendBaseUrlDebug: String = normalizeBaseUrl(
 	buildConfigValue("backend.base.url", "BACKEND_BASE_URL").ifBlank { "http://10.0.2.2:5173/" }
 )
 val backendBaseUrlRelease: String = normalizeBaseUrl(
-	(System.getenv("BACKEND_BASE_URL") ?: "").ifBlank { "https://aichat-worker.workers.dev/" }
+	(System.getenv("BACKEND_BASE_URL") ?: "").ifBlank { "https://aichat-worker.ai-chat-application.workers.dev/" }
 )
 
 android {

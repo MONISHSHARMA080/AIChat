@@ -3,7 +3,6 @@ import { FirebaseAuth } from "./auth/firebase.ts";
 import { UserRepository } from "./auth/users.ts";
 import { Billing } from "./billing/revenuecat.ts";
 import { ChatRepository } from "./chat/repository.ts";
-import { ChatSandbox } from "./chat/sandbox.ts";
 import { ChatSession } from "./chat/session.ts";
 import { FileStorage } from "./files/storage.ts";
 import { McpRepository } from "./mcp/repository.ts";
@@ -19,7 +18,6 @@ export function makeAppLayer(env: Env, ctx: Pick<ExecutionContext, "waitUntil">)
 		ModelCatalogService.layer,
 		FileStorage.layer,
 		ChatRepository.layer,
-		ChatSandbox.layer,
 		ChatSession.layer,
 		McpRepository.layer,
 	);
